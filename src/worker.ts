@@ -12,6 +12,9 @@ import {
 	applyOnsiteSaleNov142026,
 	applyOnsiteSaleNov152026,
 	applyOnsiteSaleNov172026,
+	applyOnsiteSaleNov212026,
+	applyOnsiteSaleNov282026,
+	applySquashpointInvoice248301,
 	applyVictorA170AListing,
 	applySellableCatalogSync,
 	blackFridayUnsquashableStatus,
@@ -31,6 +34,9 @@ import {
 	onsiteSaleNov14Status,
 	onsiteSaleNov15Status,
 	onsiteSaleNov17Status,
+	onsiteSaleNov21Status,
+	onsiteSaleNov28Status,
+	invoice248301Status,
 	victorA170AStatus,
 	paymentGatewaysResponse,
 	syncCatalogFromRequest,
@@ -71,6 +77,9 @@ let onsiteSaleNov13Attempted = false;
 let onsiteSaleNov14Attempted = false;
 let onsiteSaleNov15Attempted = false;
 let onsiteSaleNov17Attempted = false;
+let onsiteSaleNov21Attempted = false;
+let onsiteSaleNov28Attempted = false;
+let squashpointInvoice248301Attempted = false;
 let victorA170AAttempted = false;
 let squashpointInvoice247673Attempted = false;
 let catalogPriceYtecDunlopAttempted = false;
@@ -279,6 +288,45 @@ async function maybeApplyOnsiteSaleNov17(env: WorkerEnvironment) {
 	}
 }
 
+async function maybeApplyOnsiteSaleNov21(env: WorkerEnvironment) {
+	if (onsiteSaleNov21Attempted) {
+		return;
+	}
+
+	onsiteSaleNov21Attempted = true;
+	try {
+		await applyOnsiteSaleNov212026(env);
+	} catch {
+		onsiteSaleNov21Attempted = false;
+	}
+}
+
+async function maybeApplySquashpointInvoice248301(env: WorkerEnvironment) {
+	if (squashpointInvoice248301Attempted) {
+		return;
+	}
+
+	squashpointInvoice248301Attempted = true;
+	try {
+		await applySquashpointInvoice248301(env);
+	} catch {
+		squashpointInvoice248301Attempted = false;
+	}
+}
+
+async function maybeApplyOnsiteSaleNov28(env: WorkerEnvironment) {
+	if (onsiteSaleNov28Attempted) {
+		return;
+	}
+
+	onsiteSaleNov28Attempted = true;
+	try {
+		await applyOnsiteSaleNov282026(env);
+	} catch {
+		onsiteSaleNov28Attempted = false;
+	}
+}
+
 async function maybeApplyVictorA170A(env: WorkerEnvironment) {
 	if (victorA170AAttempted) {
 		return;
@@ -418,6 +466,9 @@ async function maybeApplyOpsMigrations(env: WorkerEnvironment) {
 	await maybeApplyOnsiteSaleNov14(env);
 	await maybeApplyOnsiteSaleNov15(env);
 	await maybeApplyOnsiteSaleNov17(env);
+	await maybeApplyOnsiteSaleNov21(env);
+	await maybeApplySquashpointInvoice248301(env);
+	await maybeApplyOnsiteSaleNov28(env);
 	await maybeApplyVictorA170A(env);
 	await maybeApplyShopPriceMatch(env);
 	await maybeApplyDunlopEyewearAndBallPrices(env);
@@ -775,6 +826,75 @@ export default {
 				try {
 					const result = await applyOnsiteSaleNov172026(env);
 					onsiteSaleNov17Attempted = true;
+					return json(result);
+				} catch (error) {
+					return fail(error instanceof Error ? error.message : 'Onsite sale failed.', 500);
+				}
+			}
+			if (path === '/api/admin/onsite-sale-nov21' && request.method === 'GET') {
+				await env.DB.exec(schema);
+				try {
+					await maybeApplyOnsiteSaleNov21(env);
+					return await onsiteSaleNov21Status(env);
+				} catch (error) {
+					return fail(error instanceof Error ? error.message : 'Onsite sale status failed.', 500);
+				}
+			}
+			if (path === '/api/admin/onsite-sale-nov21' && request.method === 'POST') {
+				await env.DB.exec(schema);
+				if (!await isAdmin(request, env)) {
+					return fail('Admin role required.', 403);
+				}
+				onsiteSaleNov21Attempted = false;
+				try {
+					const result = await applyOnsiteSaleNov212026(env);
+					onsiteSaleNov21Attempted = true;
+					return json(result);
+				} catch (error) {
+					return fail(error instanceof Error ? error.message : 'Onsite sale failed.', 500);
+				}
+			}
+			if (path === '/api/admin/invoice-248301' && request.method === 'GET') {
+				await env.DB.exec(schema);
+				try {
+					await maybeApplySquashpointInvoice248301(env);
+					return await invoice248301Status(env);
+				} catch (error) {
+					return fail(error instanceof Error ? error.message : 'Invoice status failed.', 500);
+				}
+			}
+			if (path === '/api/admin/invoice-248301' && request.method === 'POST') {
+				await env.DB.exec(schema);
+				if (!await isAdmin(request, env)) {
+					return fail('Admin role required.', 403);
+				}
+				squashpointInvoice248301Attempted = false;
+				try {
+					const result = await applySquashpointInvoice248301(env);
+					squashpointInvoice248301Attempted = true;
+					return json(result);
+				} catch (error) {
+					return fail(error instanceof Error ? error.message : 'Invoice apply failed.', 500);
+				}
+			}
+			if (path === '/api/admin/onsite-sale-nov28' && request.method === 'GET') {
+				await env.DB.exec(schema);
+				try {
+					await maybeApplyOnsiteSaleNov28(env);
+					return await onsiteSaleNov28Status(env);
+				} catch (error) {
+					return fail(error instanceof Error ? error.message : 'Onsite sale status failed.', 500);
+				}
+			}
+			if (path === '/api/admin/onsite-sale-nov28' && request.method === 'POST') {
+				await env.DB.exec(schema);
+				if (!await isAdmin(request, env)) {
+					return fail('Admin role required.', 403);
+				}
+				onsiteSaleNov28Attempted = false;
+				try {
+					const result = await applyOnsiteSaleNov282026(env);
+					onsiteSaleNov28Attempted = true;
 					return json(result);
 				} catch (error) {
 					return fail(error instanceof Error ? error.message : 'Onsite sale failed.', 500);
