@@ -65,8 +65,6 @@ const PUBLIC_IMAGE_BY_ID: Record<string, string> = {
     '/imports/club-shop/dunlop-pro-ball.jpg',
   'dunlop-junior-protective-eyewear':
     '/imports/club-shop/dunlop-junior-protective-eyewear.jpg',
-  'dunlop-mens-indoor-crew-socks':
-    '/imports/club-shop/dunlop-mens-indoor-crew-socks.webp',
   'tecnifibre-tech-socks':
     '/imports/club-shop/tecnifibre-tech-socks.jpg',
   'tecnifibre-classic-socks':
@@ -329,14 +327,6 @@ const STORE_PRODUCTS: ReceptionPosSeed[] = [
     costPrice: 18.15,
     department: 'Apparel',
     stockQty: 1,
-  },
-  {
-    id: 'dunlop-mens-indoor-crew-socks',
-    name: "Dunlop Men's Indoor Crew socks",
-    price: 4,
-    costPrice: 2.98,
-    department: 'Apparel',
-    stockQty: 4,
   },
   {
     id: 'tecnifibre-tech-socks',
