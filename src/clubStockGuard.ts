@@ -1,0 +1,60 @@
+/**
+ * Club-confirmed Carboflex 125 X-Speed quantity.
+ * Squashpoint's seed file still says this article has 12 on hand. That figure is not
+ * the club count. Catalog sync must not copy it over the quantity the invoice migration sets.
+ */
+
+export const CARBOFLEX_125_XSPEED_ARTICLE = '12CAR125SG';
+/** Separate club listing of the same racket. It must not add a second pile of units. */
+export const CARBOFLEX_125_XSPEED_CLUB_SKU = 'POS-tecnifibre-carboflex-125-x-speed';
+export const CARBOFLEX_125_XSPEED_FINAL_STOCK = 2;
+export const CARBOFLEX_INTAKE_QUANTITY = 3;
+export const CARBOFLEX_SALE_QUANTITY = 1;
+
+/** Exact audit text. The dash before "1 sold" is U+2212 MINUS SIGN. */
+export const CARBOFLEX_OWNER_ADJUSTMENT_REASON =
+  'Owner-confirmed: 3 received (Squashpoint inv. 248301) − 1 sold = 2';
+
+const PINNED_STOCK_SKUS = new Set<string>([
+  CARBOFLEX_125_XSPEED_ARTICLE,
+  CARBOFLEX_125_XSPEED_CLUB_SKU,
+]);
+
+export function isSquashpointStockPinned(sku: string) {
+  return PINNED_STOCK_SKUS.has(sku);
+}
+
+export function planCarboflexOnHand(stockBefore: number) {
+  const afterIntake = stockBefore + CARBOFLEX_INTAKE_QUANTITY;
+  const afterSale = afterIntake - CARBOFLEX_SALE_QUANTITY;
+  const adjustmentDelta = CARBOFLEX_125_XSPEED_FINAL_STOCK - afterSale;
+  return {
+    stockBefore,
+    afterIntake,
+    afterSale,
+    adjustmentDelta,
+    finalStock: afterSale + adjustmentDelta,
+  };
+}
+
+/**
+ * Stock written by a Squashpoint / club catalog upsert.
+ * Pinned rows keep the quantity already in D1. A pinned row that does not exist yet
+ * is inserted at 0, never at the seed quantity, so article 12CAR125SG cannot appear with 12.
+ */
+export function stockAfterCatalogSync(input: {
+  sku: string;
+  existingStock: number | null;
+  incomingStock: number;
+  overwriteStock: boolean;
+}) {
+  if (isSquashpointStockPinned(input.sku)) {
+    return input.existingStock == null ? 0 : input.existingStock;
+  }
+
+  if (input.overwriteStock || input.existingStock == null) {
+    return input.incomingStock;
+  }
+
+  return input.existingStock;
+}

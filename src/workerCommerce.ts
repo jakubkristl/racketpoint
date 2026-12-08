@@ -1,3 +1,15 @@
+import {
+  CARBOFLEX_125_XSPEED_ARTICLE,
+  CARBOFLEX_125_XSPEED_CLUB_SKU,
+  CARBOFLEX_125_XSPEED_FINAL_STOCK,
+  CARBOFLEX_INTAKE_QUANTITY,
+  CARBOFLEX_OWNER_ADJUSTMENT_REASON,
+  CARBOFLEX_SALE_QUANTITY,
+  isSquashpointStockPinned,
+  planCarboflexOnHand,
+  stockAfterCatalogSync,
+} from './clubStockGuard';
+
 type CommerceEnv = {
   DB: D1Database;
   ASSETS?: Fetcher;
@@ -3007,9 +3019,13 @@ async function upsertCatalogRows(
     const slugBase = normalizeSlug(String(product.slug ?? product.title).replace(/\.html$/i, ''));
     const slug = `${slugBase}-${product.id}`.slice(0, 180);
     const incomingStock = Math.max(0, Math.trunc(Number(product.stock ?? 0) || 0));
-    const stock = options?.overwriteStock || !existing
-      ? incomingStock
-      : Number(existing.stock);
+    const overwriteStock = Boolean(options?.overwriteStock);
+    const stock = stockAfterCatalogSync({
+      sku: product.id,
+      existingStock: existing ? Number(existing.stock) : null,
+      incomingStock,
+      overwriteStock,
+    });
 
     const values = [
       product.id,
@@ -3044,7 +3060,7 @@ async function upsertCatalogRows(
       continue;
     }
 
-    if (options?.overwriteStock) {
+    if (overwriteStock && !isSquashpointStockPinned(product.id)) {
       await env.DB.prepare(
         `UPDATE products SET
           title=?, slug=?, description=?, brand=?, sport=?, sub_category=?,
@@ -3364,4 +3380,619 @@ export async function clearTestAuditOrdersStatus(env: CommerceEnv) {
     details: row?.details ? JSON.parse(row.details) : null,
     lingering,
   });
+}
+
+const HEAD_CYBER_TOUR_SKU = '213054';
+const MIGUEL_ONE20_SKU = 'POS-unsquashable-miguel-rodriguez-one20';
+const ONSITE_SALE_NOV21_ID = 'onsite-sale-2026-11-21';
+const ONSITE_SALE_NOV21_ORDER_ID = 'ord_onsite-2026-11-21-cyber-tour-one20';
+/** 16:00 Europe/Sofia. The sale was "around" 21 Nov; no clock time was given. */
+const ONSITE_SALE_NOV21_AT = '2026-11-21T14:00:00.000Z';
+const INVOICE_248301_ID = 'squashpoint-invoice-248301-2026-11-23';
+const ONSITE_SALE_NOV23_ORDER_ID = 'ord_onsite-2026-11-23-carboflex-125-x-speed';
+/** 14:00 Europe/Sofia, before the same-day sale. */
+const CARBOFLEX_INTAKE_AT = '2026-11-23T12:00:00.000Z';
+/** 17:00 Europe/Sofia. The sale was "around" 23 Nov; no clock time was given. */
+const ONSITE_SALE_NOV23_AT = '2026-11-23T15:00:00.000Z';
+const CARBOFLEX_ADJUST_AT = '2026-11-23T15:05:00.000Z';
+const CARBOFLEX_CLUB_CLEAR_AT = '2026-11-23T15:06:00.000Z';
+const CARBOFLEX_INTAKE_MOVEMENT_ID = 'sm_invoice-248301-12CAR125SG';
+const CARBOFLEX_ADJUST_MOVEMENT_ID = 'sm_adjust-248301-12CAR125SG';
+const CARBOFLEX_CLUB_CLEAR_MOVEMENT_ID = 'sm_clear-pos-carboflex-125-x-speed-248301';
+const CARBOFLEX_INTAKE_REASON = 'invoice_248301 order 102812 article 12CAR125SG';
+const CARBOFLEX_CLUB_CLEAR_REASON = 'Duplicate club listing of article 12CAR125SG. Physical stock is 2 on that article after Squashpoint inv. 248301.';
+const CARBOFLEX_INVOICE_COST_EUR = 85;
+/** Squashpoint catalogue prices. The €99 paid is the order line, not a shelf change. */
+const CARBOFLEX_CATALOGUE_SELL_EUR = 179.99;
+const CARBOFLEX_CATALOGUE_DISCOUNT_EUR = 109.95;
+const ONSITE_SALE_NOV28_ID = 'onsite-sale-2026-11-28';
+const ONSITE_SALE_NOV28_ORDER_ID = 'ord_onsite-2026-11-28-head-cyber-tour';
+/** 16:00 Europe/Sofia. The sale was "around" 28 Nov; no clock time was given. */
+const ONSITE_SALE_NOV28_AT = '2026-11-28T14:00:00.000Z';
+
+type ShelfProduct = {
+  id: string;
+  title: string;
+  stock: number;
+  selling_price: number;
+  discount_price: number | null;
+  cost_price: number;
+};
+
+type HistoricalOnsiteLine = {
+  sku: string;
+  quantity: number;
+  priceEur: number;
+  label: string;
+};
+
+type HistoricalOnsiteLineResult = {
+  sku: string;
+  title: string | null;
+  quantity: number;
+  priceEur: number;
+  stockBefore: number | null;
+  stockAfter: number | null;
+  sellingPrice: number | null;
+  discountPrice: number | null;
+  costPrice: number | null;
+  missing: boolean;
+  deducted: boolean;
+  note: string | null;
+};
+
+async function readOpsMigration(env: CommerceEnv, id: string) {
+  await ensureOpsSchema(env);
+  return env.DB.prepare('SELECT id, applied_at, details FROM ops_migrations WHERE id = ? LIMIT 1')
+    .bind(id)
+    .first<{ id: string; applied_at: string; details: string | null }>();
+}
+
+function opsStatusResponse(
+  id: string,
+  row: { id: string; applied_at: string; details: string | null } | null,
+  extra?: Record<string, unknown>,
+) {
+  if (!row) {
+    return json({ applied: false, id, ...extra });
+  }
+
+  return json({
+    applied: true,
+    id: row.id,
+    appliedAt: row.applied_at,
+    ...extra,
+    details: row.details ? JSON.parse(row.details) : null,
+  });
+}
+
+async function readShelfProduct(env: CommerceEnv, sku: string) {
+  return env.DB.prepare(
+    'SELECT id, title, stock, selling_price, discount_price, cost_price FROM products WHERE id = ? LIMIT 1',
+  )
+    .bind(sku)
+    .first<ShelfProduct>();
+}
+
+async function insertHistoricalOnsiteOrder(
+  env: CommerceEnv,
+  input: {
+    id: string;
+    items: Array<{ sku: string; quantity: number; priceEur: number; reserved: boolean }>;
+    notes: string;
+    createdAt: string;
+  },
+) {
+  const totalAmount = input.items.reduce((sum, item) => sum + item.priceEur * item.quantity, 0);
+  const stored = input.items.map((item) => ({
+    sku: item.sku,
+    quantity: item.quantity,
+    priceEur: item.priceEur,
+    reserved: item.reserved,
+    fulfillment: item.reserved ? 'stock' as const : 'made_to_order' as const,
+  }));
+  await env.DB.prepare(
+    `INSERT INTO orders (
+      id, email, full_name, status, total_amount, payment_method, payment_status, address, items, notes, created_at
+    ) VALUES (?, ?, ?, 'Delivered', ?, 'cash_on_delivery', 'cash_on_delivery', ?, ?, ?, ?)`,
+  ).bind(
+    input.id,
+    'admin@racketpoint.bg',
+    'Onsite sale / Jakub',
+    totalAmount,
+    JSON.stringify({ city: 'Sofia', address: 'Onsite / Double Yellow', phone: '-' }),
+    JSON.stringify(stored),
+    input.notes,
+    input.createdAt,
+  ).run();
+  return { id: input.id, totalAmount };
+}
+
+/**
+ * One Delivered in-person order. The price paid is the line price.
+ * Stock is taken only when the shelf has enough units. Stock at 0 is recorded
+ * without driving the count negative. A second call with the same order id does nothing.
+ */
+async function recordHistoricalOnsiteOrder(
+  env: CommerceEnv,
+  input: {
+    orderId: string;
+    saleId: string;
+    createdAt: string;
+    summary: string;
+    lines: HistoricalOnsiteLine[];
+  },
+): Promise<{ orderId: string; totalAmount: number; lines: HistoricalOnsiteLineResult[] }> {
+  const loaded = [];
+  for (const line of input.lines) {
+    const product = await readShelfProduct(env, line.sku);
+    loaded.push({ line, product: product ?? null });
+  }
+
+  const existing = await env.DB.prepare('SELECT id, total_amount FROM orders WHERE id = ? LIMIT 1')
+    .bind(input.orderId)
+    .first<{ id: string; total_amount: number }>();
+
+  const notes = [
+    'onsite',
+    input.saleId,
+    input.summary,
+    `idempotency:${input.saleId}`,
+  ];
+  const partial = loaded.filter((entry) => {
+    if (!entry.product) {
+      return false;
+    }
+    const onHand = Number(entry.product.stock);
+    return onHand > 0 && onHand < entry.line.quantity;
+  });
+  const missing = loaded.filter((entry) => !entry.product);
+
+  if (!existing) {
+    if (missing.length === 0 && partial.length === 0) {
+      await insertCodOrder(env, {
+        id: input.orderId,
+        fullName: 'Onsite sale / Jakub',
+        email: 'admin@racketpoint.bg',
+        items: input.lines.map((line) => ({
+          sku: line.sku,
+          quantity: line.quantity,
+          priceEur: line.priceEur,
+        })),
+        billingAddress: {
+          city: 'Sofia',
+          address: 'Onsite / Double Yellow',
+          phone: '-',
+        },
+        notes: notes.join('\n'),
+        shippingEur: 0,
+        status: 'Delivered',
+        createdAt: input.createdAt,
+      });
+      await env.DB.prepare(
+        `UPDATE stock_movements SET created_at = ? WHERE order_id = ? AND reason = 'order_reserve'`,
+      ).bind(input.createdAt, input.orderId).run();
+    } else {
+      if (missing.length > 0) {
+        notes.push(`Listing missing: ${missing.map((entry) => entry.line.sku).join(', ')}. No product was created.`);
+      }
+      if (partial.length > 0) {
+        notes.push(partial.map((entry) => (
+          `Live stock of ${entry.line.sku} was ${entry.product?.stock}, which is less than ${entry.line.quantity}, so this sale did not change that stock.`
+        )).join(' '));
+      }
+      await insertHistoricalOnsiteOrder(env, {
+        id: input.orderId,
+        items: input.lines.map((line) => ({
+          sku: line.sku,
+          quantity: line.quantity,
+          priceEur: line.priceEur,
+          reserved: false,
+        })),
+        notes: notes.join('\n'),
+        createdAt: input.createdAt,
+      });
+    }
+  }
+
+  const lines: HistoricalOnsiteLineResult[] = [];
+  for (const entry of loaded) {
+    const after = entry.product ? await readShelfProduct(env, entry.line.sku) : null;
+    const stockBefore = entry.product ? Number(entry.product.stock) : null;
+    const stockAfter = after ? Number(after.stock) : null;
+    const canReserve = stockBefore != null && stockBefore >= entry.line.quantity;
+    const deducted = !existing && canReserve && stockAfter != null && stockAfter === stockBefore - entry.line.quantity;
+    let note: string | null = null;
+    if (!entry.product) {
+      note = 'Listing is not on the shop. The sale is recorded and no product was created.';
+    } else if (!canReserve) {
+      note = stockBefore === 0
+        ? 'Live stock was already 0, so this sale did not take another unit.'
+        : `Live stock was ${stockBefore}, which is less than ${entry.line.quantity}, so stock was left unchanged.`;
+    }
+    lines.push({
+      sku: entry.line.sku,
+      title: entry.product?.title ?? after?.title ?? null,
+      quantity: entry.line.quantity,
+      priceEur: entry.line.priceEur,
+      stockBefore,
+      stockAfter,
+      sellingPrice: after ? Number(after.selling_price) : (entry.product ? Number(entry.product.selling_price) : null),
+      discountPrice: after?.discount_price == null
+        ? (entry.product?.discount_price == null ? null : Number(entry.product.discount_price))
+        : Number(after.discount_price),
+      costPrice: after ? Number(after.cost_price) : (entry.product ? Number(entry.product.cost_price) : null),
+      missing: !entry.product,
+      deducted,
+      note,
+    });
+  }
+
+  const totalAmount = existing
+    ? Number(existing.total_amount)
+    : input.lines.reduce((sum, line) => sum + line.priceEur * line.quantity, 0);
+
+  return { orderId: input.orderId, totalAmount, lines };
+}
+
+const NOV21_LINES: HistoricalOnsiteLine[] = [
+  {
+    sku: HEAD_CYBER_TOUR_SKU,
+    quantity: 2,
+    priceEur: 49,
+    label: '2× Head Cyber Tour @ €49',
+  },
+  {
+    sku: MIGUEL_ONE20_SKU,
+    quantity: 1,
+    priceEur: 115,
+    label: '1× Unsquashable Miguel Rodriguez One20 Limited Edition @ €115',
+  },
+];
+
+export async function onsiteSaleNov21Status(env: CommerceEnv) {
+  const row = await readOpsMigration(env, ONSITE_SALE_NOV21_ID);
+  return opsStatusResponse(ONSITE_SALE_NOV21_ID, row, {
+    at: ONSITE_SALE_NOV21_AT,
+    timezone: 'Europe/Sofia',
+  });
+}
+
+/**
+ * Onsite sale around 21 November 2026.
+ * 2× Head Cyber Tour @ €49 and 1× Miguel Rodriguez One20 @ €115. Total €213.
+ * Shelf prices stay as they are. Already paid, in person. No customer mail.
+ */
+export async function applyOnsiteSaleNov212026(env: CommerceEnv) {
+  await ensureOpsSchema(env);
+  const already = await readOpsMigration(env, ONSITE_SALE_NOV21_ID);
+  if (already?.id) {
+    return { applied: false as const, reason: 'already-applied' as const, id: ONSITE_SALE_NOV21_ID };
+  }
+
+  const sale = await recordHistoricalOnsiteOrder(env, {
+    orderId: ONSITE_SALE_NOV21_ORDER_ID,
+    saleId: ONSITE_SALE_NOV21_ID,
+    createdAt: ONSITE_SALE_NOV21_AT,
+    summary: '2× Head Cyber Tour @ €49 + 1× Unsquashable Miguel Rodriguez One20 Limited Edition @ €115 = €213',
+    lines: NOV21_LINES,
+  });
+
+  const details = {
+    at: ONSITE_SALE_NOV21_AT,
+    timezone: 'Europe/Sofia',
+    orderId: sale.orderId,
+    totalAmount: sale.totalAmount,
+    paymentMethod: 'cash_on_delivery',
+    paymentStatus: 'cash_on_delivery',
+    status: 'Delivered',
+    lines: sale.lines,
+  };
+  await env.DB.prepare(
+    'INSERT INTO ops_migrations (id, applied_at, details) VALUES (?, ?, ?)',
+  ).bind(ONSITE_SALE_NOV21_ID, new Date().toISOString(), JSON.stringify(details)).run();
+
+  return { applied: true as const, ...details };
+}
+
+async function movementExists(env: CommerceEnv, id: string) {
+  const row = await env.DB.prepare('SELECT id FROM stock_movements WHERE id = ? LIMIT 1')
+    .bind(id)
+    .first<{ id: string }>();
+  return Boolean(row?.id);
+}
+
+async function ensureCarboflexArticle(env: CommerceEnv) {
+  const existing = await readShelfProduct(env, CARBOFLEX_125_XSPEED_ARTICLE);
+  if (existing) {
+    return { created: false, product: existing };
+  }
+
+  await env.DB.prepare(
+    `INSERT INTO products (
+      id, title, slug, description, brand, sport, sub_category,
+      cost_price, selling_price, discount_price, stock, images, attributes, sizes,
+      weight_grams, balance, rating, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).bind(
+    CARBOFLEX_125_XSPEED_ARTICLE,
+    'Tecnifibre Carboflex 125 X-Speed',
+    'tecnifibre-carboflex-125-x-speed-12CAR125SG',
+    'Tecnifibre Carboflex 125 X-Speed',
+    'Tecnifibre',
+    'squash',
+    'Rackets',
+    CARBOFLEX_INVOICE_COST_EUR,
+    CARBOFLEX_CATALOGUE_SELL_EUR,
+    CARBOFLEX_CATALOGUE_DISCOUNT_EUR,
+    0,
+    JSON.stringify(['https://cdn.webshopapp.com/shops/40033/files/308779736/tecnifibre-carboflex-125-x-speed.jpg']),
+    JSON.stringify({
+      source: 'squashpoint.com',
+      articleCode: CARBOFLEX_125_XSPEED_ARTICLE,
+      invoice: '248301',
+      order: '102812',
+    }),
+    '[]',
+    125,
+    null,
+    4.5,
+    CARBOFLEX_INTAKE_AT,
+  ).run();
+
+  const product = await readShelfProduct(env, CARBOFLEX_125_XSPEED_ARTICLE);
+  if (!product) {
+    throw new Error(`Could not insert ${CARBOFLEX_125_XSPEED_ARTICLE}.`);
+  }
+  return { created: true, product };
+}
+
+export async function invoice248301Status(env: CommerceEnv) {
+  const row = await readOpsMigration(env, INVOICE_248301_ID);
+  return opsStatusResponse(INVOICE_248301_ID, row, {
+    at: ONSITE_SALE_NOV23_AT,
+    timezone: 'Europe/Sofia',
+  });
+}
+
+/**
+ * Squashpoint invoice 248301 (23 Nov 2026, order 102812):
+ * receive 3× Carboflex 125 X-Speed at cost €85, sell 1 in person at €99,
+ * then force on-hand stock to exactly 2.
+ * The club duplicate listing is cleared so the shop does not show a second pile.
+ * Shelf prices are not changed. Squashpoint catalog sync cannot overwrite these two stocks.
+ */
+export async function applySquashpointInvoice248301(env: CommerceEnv) {
+  await ensureOpsSchema(env);
+  const already = await readOpsMigration(env, INVOICE_248301_ID);
+  if (already?.id) {
+    return { applied: false as const, reason: 'already-applied' as const, id: INVOICE_248301_ID };
+  }
+
+  const ensured = await ensureCarboflexArticle(env);
+  const stockBefore = Number(ensured.product.stock);
+  const sellingBefore = Number(ensured.product.selling_price);
+  const discountBefore = ensured.product.discount_price == null ? null : Number(ensured.product.discount_price);
+  const costBefore = Number(ensured.product.cost_price);
+  const clubBeforeRow = await readShelfProduct(env, CARBOFLEX_125_XSPEED_CLUB_SKU);
+  const clubStockBefore = clubBeforeRow ? Number(clubBeforeRow.stock) : null;
+  const clubSellingBefore = clubBeforeRow ? Number(clubBeforeRow.selling_price) : null;
+  const clubCostBefore = clubBeforeRow ? Number(clubBeforeRow.cost_price) : null;
+
+  const intakeAlready = await movementExists(env, CARBOFLEX_INTAKE_MOVEMENT_ID);
+  if (!intakeAlready) {
+    await env.DB.batch([
+      env.DB.prepare('UPDATE products SET stock = stock + ?, cost_price = ? WHERE id = ?')
+        .bind(CARBOFLEX_INTAKE_QUANTITY, CARBOFLEX_INVOICE_COST_EUR, CARBOFLEX_125_XSPEED_ARTICLE),
+      env.DB.prepare(
+        `INSERT INTO stock_movements (id, sku, delta_quantity, reason, order_id, actor, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      ).bind(
+        CARBOFLEX_INTAKE_MOVEMENT_ID,
+        CARBOFLEX_125_XSPEED_ARTICLE,
+        CARBOFLEX_INTAKE_QUANTITY,
+        CARBOFLEX_INTAKE_REASON,
+        null,
+        'system',
+        CARBOFLEX_INTAKE_AT,
+      ),
+    ]);
+  } else {
+    await env.DB.prepare('UPDATE products SET cost_price = ? WHERE id = ?')
+      .bind(CARBOFLEX_INVOICE_COST_EUR, CARBOFLEX_125_XSPEED_ARTICLE)
+      .run();
+  }
+
+  const sale = await recordHistoricalOnsiteOrder(env, {
+    orderId: ONSITE_SALE_NOV23_ORDER_ID,
+    saleId: INVOICE_248301_ID,
+    createdAt: ONSITE_SALE_NOV23_AT,
+    summary: '1× Tecnifibre Carboflex 125 X-Speed @ €99 (Squashpoint inv. 248301, order 102812, article 12CAR125SG)',
+    lines: [{
+      sku: CARBOFLEX_125_XSPEED_ARTICLE,
+      quantity: CARBOFLEX_SALE_QUANTITY,
+      priceEur: 99,
+      label: '1× Tecnifibre Carboflex 125 X-Speed @ €99',
+    }],
+  });
+
+  const beforeAdjust = await readShelfProduct(env, CARBOFLEX_125_XSPEED_ARTICLE);
+  const stockBeforeAdjust = Number(beforeAdjust?.stock ?? 0);
+  const adjustmentDelta = CARBOFLEX_125_XSPEED_FINAL_STOCK - stockBeforeAdjust;
+  const plan = planCarboflexOnHand(stockBefore);
+  const adjustAlready = await movementExists(env, CARBOFLEX_ADJUST_MOVEMENT_ID);
+  if (!adjustAlready) {
+    await env.DB.batch([
+      env.DB.prepare('UPDATE products SET stock = ? WHERE id = ?')
+        .bind(CARBOFLEX_125_XSPEED_FINAL_STOCK, CARBOFLEX_125_XSPEED_ARTICLE),
+      env.DB.prepare(
+        `INSERT INTO stock_movements (id, sku, delta_quantity, reason, order_id, actor, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      ).bind(
+        CARBOFLEX_ADJUST_MOVEMENT_ID,
+        CARBOFLEX_125_XSPEED_ARTICLE,
+        adjustmentDelta,
+        CARBOFLEX_OWNER_ADJUSTMENT_REASON,
+        null,
+        'system',
+        CARBOFLEX_ADJUST_AT,
+      ),
+    ]);
+  } else {
+    await env.DB.prepare('UPDATE products SET stock = ? WHERE id = ?')
+      .bind(CARBOFLEX_125_XSPEED_FINAL_STOCK, CARBOFLEX_125_XSPEED_ARTICLE)
+      .run();
+  }
+
+  let clubCleared = false;
+  let clubDelta = 0;
+  if (clubBeforeRow && !await movementExists(env, CARBOFLEX_CLUB_CLEAR_MOVEMENT_ID)) {
+    const clubNow = await readShelfProduct(env, CARBOFLEX_125_XSPEED_CLUB_SKU);
+    const clubOnHand = Number(clubNow?.stock ?? 0);
+    clubDelta = -clubOnHand;
+    await env.DB.batch([
+      env.DB.prepare('UPDATE products SET stock = 0 WHERE id = ?').bind(CARBOFLEX_125_XSPEED_CLUB_SKU),
+      env.DB.prepare(
+        `INSERT INTO stock_movements (id, sku, delta_quantity, reason, order_id, actor, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      ).bind(
+        CARBOFLEX_CLUB_CLEAR_MOVEMENT_ID,
+        CARBOFLEX_125_XSPEED_CLUB_SKU,
+        clubDelta,
+        CARBOFLEX_CLUB_CLEAR_REASON,
+        null,
+        'system',
+        CARBOFLEX_CLUB_CLEAR_AT,
+      ),
+    ]);
+    clubCleared = true;
+  }
+
+  const articleAfter = await readShelfProduct(env, CARBOFLEX_125_XSPEED_ARTICLE);
+  const clubAfter = await readShelfProduct(env, CARBOFLEX_125_XSPEED_CLUB_SKU);
+  const finalStock = Number(articleAfter?.stock ?? 0);
+  if (finalStock !== CARBOFLEX_125_XSPEED_FINAL_STOCK) {
+    throw new Error(`Carboflex 12CAR125SG stock is ${finalStock}, expected ${CARBOFLEX_125_XSPEED_FINAL_STOCK}.`);
+  }
+
+  const details = {
+    invoice: '248301',
+    supplierOrder: '102812',
+    articleCode: CARBOFLEX_125_XSPEED_ARTICLE,
+    at: ONSITE_SALE_NOV23_AT,
+    timezone: 'Europe/Sofia',
+    intake: {
+      movementId: CARBOFLEX_INTAKE_MOVEMENT_ID,
+      at: CARBOFLEX_INTAKE_AT,
+      sku: CARBOFLEX_125_XSPEED_ARTICLE,
+      delta: CARBOFLEX_INTAKE_QUANTITY,
+      reason: CARBOFLEX_INTAKE_REASON,
+      unitCostEur: CARBOFLEX_INVOICE_COST_EUR,
+      totalCostEur: CARBOFLEX_INVOICE_COST_EUR * CARBOFLEX_INTAKE_QUANTITY,
+      alreadyRecorded: intakeAlready,
+    },
+    sale: {
+      orderId: sale.orderId,
+      totalAmount: sale.totalAmount,
+      paymentMethod: 'cash_on_delivery',
+      paymentStatus: 'cash_on_delivery',
+      status: 'Delivered',
+      lines: sale.lines,
+    },
+    adjustment: {
+      movementId: CARBOFLEX_ADJUST_MOVEMENT_ID,
+      at: CARBOFLEX_ADJUST_AT,
+      sku: CARBOFLEX_125_XSPEED_ARTICLE,
+      delta: adjustmentDelta,
+      reason: CARBOFLEX_OWNER_ADJUSTMENT_REASON,
+      stockBeforeAdjust,
+      alreadyRecorded: adjustAlready,
+    },
+    planFromStockBefore: plan,
+    article: {
+      sku: CARBOFLEX_125_XSPEED_ARTICLE,
+      created: ensured.created,
+      stockBefore,
+      stockAfter: finalStock,
+      sellingPrice: articleAfter ? Number(articleAfter.selling_price) : sellingBefore,
+      discountPrice: articleAfter?.discount_price == null ? null : Number(articleAfter.discount_price),
+      costBefore,
+      costAfter: articleAfter ? Number(articleAfter.cost_price) : CARBOFLEX_INVOICE_COST_EUR,
+      catalogueSellingPrice: sellingBefore,
+      catalogueDiscountPrice: discountBefore,
+    },
+    clubDuplicate: {
+      sku: CARBOFLEX_125_XSPEED_CLUB_SKU,
+      missing: !clubBeforeRow,
+      cleared: clubCleared,
+      movementId: clubCleared ? CARBOFLEX_CLUB_CLEAR_MOVEMENT_ID : null,
+      delta: clubCleared ? clubDelta : 0,
+      reason: CARBOFLEX_CLUB_CLEAR_REASON,
+      stockBefore: clubStockBefore,
+      stockAfter: clubAfter ? Number(clubAfter.stock) : null,
+      sellingPrice: clubSellingBefore,
+      costPrice: clubCostBefore,
+    },
+    squashpointSync: {
+      pinnedSkus: [CARBOFLEX_125_XSPEED_ARTICLE, CARBOFLEX_125_XSPEED_CLUB_SKU],
+      seedStockIgnored: 12,
+      willOverwriteStock: false,
+    },
+  };
+
+  await env.DB.prepare(
+    'INSERT INTO ops_migrations (id, applied_at, details) VALUES (?, ?, ?)',
+  ).bind(INVOICE_248301_ID, new Date().toISOString(), JSON.stringify(details)).run();
+
+  return { applied: true as const, id: INVOICE_248301_ID, ...details };
+}
+
+export async function onsiteSaleNov28Status(env: CommerceEnv) {
+  const row = await readOpsMigration(env, ONSITE_SALE_NOV28_ID);
+  return opsStatusResponse(ONSITE_SALE_NOV28_ID, row, {
+    at: ONSITE_SALE_NOV28_AT,
+    timezone: 'Europe/Sofia',
+  });
+}
+
+/**
+ * Onsite sale around 28 November 2026: 1× Head Cyber Tour @ €49, already paid.
+ * Together with 21 Nov this is 3 Head Cyber Tour. The order has no seller column,
+ * so the coach who made this sale is not stored on it.
+ */
+export async function applyOnsiteSaleNov282026(env: CommerceEnv) {
+  await ensureOpsSchema(env);
+  const already = await readOpsMigration(env, ONSITE_SALE_NOV28_ID);
+  if (already?.id) {
+    return { applied: false as const, reason: 'already-applied' as const, id: ONSITE_SALE_NOV28_ID };
+  }
+
+  const sale = await recordHistoricalOnsiteOrder(env, {
+    orderId: ONSITE_SALE_NOV28_ORDER_ID,
+    saleId: ONSITE_SALE_NOV28_ID,
+    createdAt: ONSITE_SALE_NOV28_AT,
+    summary: '1× Head Cyber Tour @ €49',
+    lines: [{
+      sku: HEAD_CYBER_TOUR_SKU,
+      quantity: 1,
+      priceEur: 49,
+      label: '1× Head Cyber Tour @ €49',
+    }],
+  });
+
+  const details = {
+    at: ONSITE_SALE_NOV28_AT,
+    timezone: 'Europe/Sofia',
+    orderId: sale.orderId,
+    totalAmount: sale.totalAmount,
+    paymentMethod: 'cash_on_delivery',
+    paymentStatus: 'cash_on_delivery',
+    status: 'Delivered',
+    lines: sale.lines,
+  };
+  await env.DB.prepare(
+    'INSERT INTO ops_migrations (id, applied_at, details) VALUES (?, ?, ?)',
+  ).bind(ONSITE_SALE_NOV28_ID, new Date().toISOString(), JSON.stringify(details)).run();
+
+  return { applied: true as const, ...details };
 }
