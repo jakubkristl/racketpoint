@@ -291,10 +291,10 @@ const STORE_PRODUCTS: ReceptionPosSeed[] = [
   {
     id: 'unsquashable-tour-tec-pro-backpack',
     name: 'Unsquashable TOUR-TEC PRO Backpack',
-    price: 59,
+    price: 69,
     costPrice: 45,
     department: 'Apparel',
-    stockQty: 2,
+    stockQty: 1,
   },
   {
     id: 'unsquashable-tour-tec-pro-deluxe-racket-bag',
