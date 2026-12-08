@@ -1,12 +1,20 @@
 /**
- * Club-confirmed Carboflex 125 X-Speed quantity.
- * Squashpoint's seed file still says this article has 12 on hand. That figure is not
- * the club count. Catalog sync must not copy it over the quantity the invoice migration sets.
+ * Club-confirmed on-hand quantities. Catalog sync must not copy a seed stock over them.
+ *
+ * Carboflex 125 X-Speed: the Squashpoint seed still says article 12CAR125SG has 12.
+ * That figure is not the club count. The invoice migration sets 2, and the duplicate
+ * club listing stays at 0.
+ *
+ * Head Cyber Tour (213054): the shelf count on 8 Dec 2026 is 2. The catalogue
+ * seed records that quantity. Sync keeps the quantity already in D1, so a later
+ * sale is not written back to the seed number.
  */
 
 export const CARBOFLEX_125_XSPEED_ARTICLE = '12CAR125SG';
 /** Separate club listing of the same racket. It must not add a second pile of units. */
 export const CARBOFLEX_125_XSPEED_CLUB_SKU = 'POS-tecnifibre-carboflex-125-x-speed';
+/** Head Cyber Tour. Shelf count 8 Dec 2026 is 2. */
+export const HEAD_CYBER_TOUR_ARTICLE = '213054';
 export const CARBOFLEX_125_XSPEED_FINAL_STOCK = 2;
 export const CARBOFLEX_INTAKE_QUANTITY = 3;
 export const CARBOFLEX_SALE_QUANTITY = 1;
@@ -18,6 +26,7 @@ export const CARBOFLEX_OWNER_ADJUSTMENT_REASON =
 const PINNED_STOCK_SKUS = new Set<string>([
   CARBOFLEX_125_XSPEED_ARTICLE,
   CARBOFLEX_125_XSPEED_CLUB_SKU,
+  HEAD_CYBER_TOUR_ARTICLE,
 ]);
 
 export function isSquashpointStockPinned(sku: string) {
