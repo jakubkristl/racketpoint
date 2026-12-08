@@ -1,3 +1,7 @@
+import { boricaConfigured } from './borica/protocol';
+import { d1 } from './borica/http';
+import { ensureBoricaSchema, restockCapturedCardOrder } from './borica/store';
+
 type CommerceEnv = {
   DB: D1Database;
   ASSETS?: Fetcher;
@@ -227,14 +231,14 @@ function json(value: unknown, status = 200) {
   return Response.json(value, { status, headers: { 'Cache-Control': 'no-store' } });
 }
 
-export function paymentGatewaysResponse(_env: CommerceEnv) {
+export function paymentGatewaysResponse(env: CommerceEnv) {
   return json({
     gateways: [
       {
         id: 'borica',
         title: 'BORICA Card Payment',
         type: 'redirect_form',
-        enabled: false,
+        enabled: boricaConfigured(env),
         currency: 'EUR',
         endpoint: '/api/payments/borica/init',
       },
@@ -558,6 +562,12 @@ export async function listStorefrontOrders(request: Request, env: CommerceEnv) {
     totalAmount: Number(row.total_amount),
     paymentMethod: row.payment_method,
     paymentStatus: row.payment_status,
+    paymentProvider: row.payment_method === 'card' ? 'borica' : undefined,
+    paymentReference: row.borica_order ?? null,
+    rrn: row.borica_rrn ?? null,
+    intRef: row.borica_int_ref ?? null,
+    rc: row.borica_rc ?? null,
+    action: row.borica_action ?? null,
     address: typeof row.address === 'string' ? JSON.parse(String(row.address)) : row.address,
     items: typeof row.items === 'string' ? JSON.parse(String(row.items)) : row.items,
     notes: row.notes,
@@ -575,9 +585,10 @@ export async function updateStorefrontOrderStatus(request: Request, env: Commerc
     return json({ error: 'orderId and a valid status are required.' }, 400);
   }
 
-  const existing = await env.DB.prepare('SELECT id, status, items FROM orders WHERE id = ? LIMIT 1')
+  await ensureBoricaSchema(d1(env.DB));
+  const existing = await env.DB.prepare('SELECT id, status, items, payment_method FROM orders WHERE id = ? LIMIT 1')
     .bind(orderId)
-    .first<{ id: string; status: string; items: string }>();
+    .first<{ id: string; status: string; items: string; payment_method: string }>();
 
   if (!existing) {
     return json({ error: 'Order not found.' }, 404);
@@ -589,14 +600,17 @@ export async function updateStorefrontOrderStatus(request: Request, env: Commerc
     && existing.status !== 'Cancelled'
     && existing.status !== 'Refunded'
   ) {
-    const items = typeof existing.items === 'string'
-      ? JSON.parse(existing.items) as Array<{
+    if (existing.payment_method === 'card') {
+      await restockCapturedCardOrder(d1(env.DB), orderId);
+    }
+    const items = existing.payment_method === 'card' || typeof existing.items !== 'string'
+      ? []
+      : JSON.parse(existing.items) as Array<{
         sku: string;
         quantity: number;
         reserved?: boolean;
         fulfillment?: string;
-      }>
-      : [];
+      }>;
     for (const line of items) {
       const qty = Math.max(1, Math.trunc(Number(line.quantity) || 1));
       const shouldRestock = line.fulfillment === 'made_to_order'

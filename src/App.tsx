@@ -1,14 +1,13 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link, Navigate, Route, Routes, useLocation, useParams } from 'react-router-dom';
 import HomePage from './pages/HomePage';
 import CategoryPage from './pages/CategoryPage';
 import type { CategorySlug } from './data/catalog';
 import AdminPage from './pages/AdminPage';
-import { findProductBySku, getStoreSnapshot, loadStoreSnapshot, saveStoreSnapshot, submitOrderRequest, type StoreSnapshot } from './data/store';
+import { findProductBySku, getStoreSnapshot, loadStoreSnapshot, saveStoreSnapshot, type StoreSnapshot } from './data/store';
 import { isAdminAuthenticated } from './data/adminAuth';
 import BrandLogo from './components/BrandLogo';
 import CartDrawer from './components/CartDrawer';
-import { getPendingBoricaOrder, removePendingBoricaOrder } from './data/paymentSession';
 import PaymentResultPage from './pages/PaymentResultPage';
 import AccountPage from './pages/AccountPage';
 import ForgotPasswordPage from './pages/ForgotPasswordPage';
@@ -234,67 +233,6 @@ function App() {
     setCartLines([]);
   }
 
-  const handleBoricaApproved = useCallback(async (params: {
-    order: string;
-    rc?: string;
-    action?: string;
-    rrn?: string;
-    intRef?: string;
-    amount?: string;
-    currency?: string;
-  }) => {
-    const pending = getPendingBoricaOrder(params.order);
-    if (!pending) {
-      return { status: 'missing_pending' as const };
-    }
-
-    const approvedAmount = Number(params.amount);
-    if (Number.isFinite(approvedAmount) && Math.abs(approvedAmount - pending.amount) > 0.01) {
-      return { status: 'amount_mismatch' as const };
-    }
-
-    if (params.currency && params.currency.toUpperCase() !== 'EUR') {
-      return { status: 'amount_mismatch' as const };
-    }
-
-    removePendingBoricaOrder(params.order);
-
-    const paymentNotes = [
-      pending.request.notes ?? '',
-      'Начин на плащане: Онлайн картово плащане (BORICA)',
-      `BORICA ORDER: ${params.order}`,
-      params.rrn ? `BORICA RRN: ${params.rrn}` : '',
-      params.intRef ? `BORICA INT_REF: ${params.intRef}` : '',
-      params.amount && params.currency ? `BORICA AMOUNT: ${params.amount} ${params.currency}` : '',
-      'Статус на плащане: ОДОБРЕНО',
-    ]
-      .filter(Boolean)
-      .join('\n');
-
-    const result = await submitOrderRequest({
-      ...pending.request,
-      idempotencyKey: `borica-${params.order}`,
-      paymentMethod: 'card',
-      notes: paymentNotes,
-      payment: {
-        provider: 'borica',
-        status: 'approved',
-        gatewayOrder: params.order,
-        rrn: params.rrn,
-        intRef: params.intRef,
-        amountEur: pending.amount,
-        currency: params.currency ?? 'EUR',
-        rc: params.rc,
-        action: params.action,
-        signatureValid: true,
-        approvedAt: new Date().toISOString(),
-      },
-    });
-
-    handleClearCart();
-    return { status: 'approved' as const, reference: result.reference };
-  }, []);
-
   return (
     <>
       {showGlobalHeader ? (
@@ -340,7 +278,7 @@ function App() {
         <Route path="/return-policy" element={<ReturnPolicyPage />} />
         <Route path="/cookies" element={<LegalPage />} />
         <Route path="/privacy" element={<LegalPage />} />
-        <Route path="/payments/borica/result" element={<PaymentResultPage onBoricaApproved={handleBoricaApproved} />} />
+        <Route path="/payments/borica/result" element={<PaymentResultPage onPaid={handleClearCart} />} />
         <Route
           path="/admin"
           element={(

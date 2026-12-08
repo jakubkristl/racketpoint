@@ -28,8 +28,8 @@ const deliveryChoices = [
   },
 ] as const;
 
-/** Card/BORICA stays disabled until Worker payment routes ship. COD is the only live path. */
 const paymentChoices = [
+  { value: 'card', title: 'Карта', badge: 'BORICA', note: 'Дебитна или кредитна карта. Наличността се приспада след потвърдено плащане.' },
   { value: 'cash_on_delivery', title: 'Наложен платеж', badge: 'COD', note: 'Плащане при получаване на поръчката.' },
 ] as const;
 
@@ -58,6 +58,7 @@ function CheckoutPage({ products, lines, onIncrement, onDecrement, onRemove, onC
   const [paymentOption, setPaymentOption] = useState<'card' | 'cash_on_delivery'>('cash_on_delivery');
   const [notes, setNotes] = useState('');
   const [acceptedTerms, setAcceptedTerms] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
   const shippingEur = 0;
 
@@ -104,8 +105,8 @@ function CheckoutPage({ products, lines, onIncrement, onDecrement, onRemove, onC
     }
 
     const deliveryLabel = deliveryOption === 'courier' ? 'Куриер (безплатна доставка)' : 'Вземане от магазин';
-    const paymentLabel = 'Наложен платеж';
-    const paymentMethod = 'cash_on_delivery' as const;
+    const paymentLabel = paymentOption === 'card' ? 'Карта (BORICA)' : 'Наложен платеж';
+    const paymentMethod = paymentOption === 'card' ? 'card' as const : 'cash_on_delivery' as const;
 
     const orderNotes = [
       `Телефон: ${phone}`,
@@ -119,7 +120,45 @@ function CheckoutPage({ products, lines, onIncrement, onDecrement, onRemove, onC
       .filter(Boolean)
       .join('\n');
 
+    setSubmitting(true);
     try {
+      if (paymentMethod === 'card') {
+        const response = await fetch('/api/payments/borica/init', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            fullName,
+            email,
+            phone,
+            city,
+            address,
+            notes,
+            deliveryOption,
+            idempotencyKey: crypto.randomUUID(),
+            items: cartItems.map((item) => ({ sku: item.sku, quantity: item.quantity })),
+          }),
+        });
+        const payload = await response.json() as { error?: string; actionUrl?: string; fields?: Record<string, string> };
+        if (!response.ok || !payload.actionUrl || !payload.fields) {
+          throw new Error(payload.error || 'Плащането с карта не може да започне.');
+        }
+
+        const form = document.createElement('form');
+        form.method = 'POST';
+        form.action = payload.actionUrl;
+        form.acceptCharset = 'UTF-8';
+        for (const [name, value] of Object.entries(payload.fields)) {
+          const input = document.createElement('input');
+          input.type = 'hidden';
+          input.name = name;
+          input.value = value;
+          form.appendChild(input);
+        }
+        document.body.appendChild(form);
+        form.submit();
+        return;
+      }
+
       const result = await submitOrderRequest({
         fullName,
         email,
@@ -149,6 +188,7 @@ function CheckoutPage({ products, lines, onIncrement, onDecrement, onRemove, onC
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Неуспешно създаване на поръчката.';
       setStatus(message);
+      setSubmitting(false);
     }
   }
 
@@ -301,8 +341,8 @@ function CheckoutPage({ products, lines, onIncrement, onDecrement, onRemove, onC
                 Съгласен съм с <Link to="/terms">Общите условия</Link>, <Link to="/return-policy">Политиката за връщане</Link> и <Link to="/privacy">Политиката за поверителност</Link>.
               </span>
             </label>
-            <button className="button button-primary" type="submit" disabled={cartItems.length === 0}>
-              Изпрати поръчка
+            <button className="button button-primary" type="submit" disabled={cartItems.length === 0 || submitting}>
+              {submitting ? 'Изпращане...' : paymentOption === 'card' ? 'Плати с карта' : 'Изпрати поръчка'}
             </button>
             {status ? <p className="form-status">{status}</p> : null}
           </form>

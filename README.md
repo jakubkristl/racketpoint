@@ -88,49 +88,18 @@ Important defaults for production safety are already encoded in the app:
 
 ## BORICA card payments
 
-Card checkout now uses BORICA APGW via serverless endpoints.
+Card checkout uses BORICA APGW (e-Commerce CGI, P-OM-41) on the Cloudflare Worker. `BORICA_MODE` defaults to `test`.
 
-### Implemented endpoints
+The bank return URL (BACKREF) is `https://racketpoint.bg/api/payments/borica/callback`. Stock is deducted only after a verified `RC=00` and `ACTION=0` response, and only once per order.
 
-- `POST /api/payments/borica/init`
-  - Builds payment payload (`TERMINAL`, `TRTYPE`, `AMOUNT`, `CURRENCY`, `ORDER`, `TIMESTAMP`, `NONCE`)
-  - Signs payload with RSA SHA-256 (`P_SIGN`)
-  - Returns gateway action URL + form fields for browser POST redirect
-- `POST /api/payments/borica/callback`
-  - Verifies BORICA response signature (`P_SIGN`) with BORICA public key
-  - Redirects customer to `/payments/borica/result` with normalized status params
+Secrets (PEM, never commit them):
 
-### Frontend flow
-
-- `cash_on_delivery`: keeps local order queue flow.
-- `card`: calls `/api/payments/borica/init`, stores a pending local order session, then auto-posts to BORICA.
-- `/payments/borica/result`: validates callback status and finalizes approved local order record.
-
-### Commerce backend required environment variables
-
-- `BORICA_TERMINAL_ID`
-- `BORICA_PRIVATE_KEY_PEM`
-- `BORICA_PUBLIC_KEY_PEM`
-
-### Optional BORICA environment variables
-
-- `BORICA_GATE_URL` (default: `https://3dsgate.borica.bg/cgi-bin/cgi_link`)
-- `BORICA_BACKREF_URL` (default: `https://racketpoint.bg/api/payments/borica/callback`)
-- `BORICA_RESULT_URL` (default: `https://racketpoint.bg/payments/borica/result`)
-- `BORICA_CURRENCY` (default: `EUR`)
-- `BORICA_MERCHANT_ID`
-- `BORICA_MERCHANT_NAME`
-- `BORICA_MERCHANT_URL`
-- `BORICA_COUNTRY` (default: `BG`)
-- `BORICA_MERCH_GMT` (default: `+03`)
-- `BORICA_LANG` (default: `BG`)
-- `BORICA_MPAY`
-
-### URL to register with BORICA / bank
-
-Use this return (BackRef) URL in production:
-
-- `https://racketpoint.bg/api/payments/borica/callback`
+- `BORICA_TEST_PRIVATE_KEY_PEM`
+- `BORICA_TEST_CERTIFICATE_PEM`
+- `BORICA_TEST_BORICA_PUBLIC_KEY_PEM`
+- `BORICA_PRODUCTION_PRIVATE_KEY_PEM`
+- `BORICA_PRODUCTION_CERTIFICATE_PEM`
+- `BORICA_PRODUCTION_BORICA_PUBLIC_KEY_PEM`
 
 ## Single-system Vercel backend (WooCommerce-like)
 

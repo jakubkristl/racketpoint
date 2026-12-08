@@ -38,6 +38,13 @@ import {
 } from './workerCommerce';
 import { renderReturnPolicyFallbackHtml } from './data/returnPolicy';
 import { canonicalHrefForPath, withCanonical, wwwRedirectTarget } from './shopCanonical';
+import {
+	handleBoricaCallback,
+	handleBoricaInit,
+	handleBoricaResult,
+	handleBoricaReversal,
+	handleBoricaStatus,
+} from './borica/http';
 
 type ProductPayload = {
 	title?: string;
@@ -550,6 +557,29 @@ export default {
 			}
 			if (path === '/api/payments/gateways' && request.method === 'GET') {
 				return paymentGatewaysResponse(env);
+			}
+			if (path === '/api/payments/borica/init' && request.method === 'POST') {
+				await env.DB.exec(schema);
+				return handleBoricaInit(request, env);
+			}
+			if (path === '/api/payments/borica/callback' && request.method === 'POST') {
+				await env.DB.exec(schema);
+				return handleBoricaCallback(request, env);
+			}
+			if (path === '/api/payments/borica/result' && request.method === 'GET') {
+				await env.DB.exec(schema);
+				return handleBoricaResult(request, env);
+			}
+			if (path === '/api/payments/borica/status' && request.method === 'POST') {
+				await env.DB.exec(schema);
+				return handleBoricaStatus(request, env, await isAdmin(request, env));
+			}
+			if (path === '/api/payments/borica/reversal' && request.method === 'POST') {
+				await env.DB.exec(schema);
+				if (!await isAdmin(request, env)) {
+					return fail('Admin role required.', 403);
+				}
+				return handleBoricaReversal(request, env);
 			}
 			if (path === '/api/system/catalog-sync' && request.method === 'POST') {
 				await env.DB.exec(schema);

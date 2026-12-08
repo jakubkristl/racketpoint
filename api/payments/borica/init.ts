@@ -147,7 +147,10 @@ export default function handler(req: any, res: any) {
     const signFields = [terminal, trType, amount, currency, order, timestamp, nonce, rfu];
     const pSign = signMacGeneral(signFields, privateKeyPem);
 
-    const actionUrl = process.env.BORICA_GATE_URL?.trim() || 'https://3dsgate.borica.bg/cgi-bin/cgi_link';
+    const actionUrl = process.env.BORICA_GATE_URL?.trim()
+      || (process.env.BORICA_MODE?.trim().toLowerCase() === 'production'
+        ? 'https://3dsgate.borica.bg/cgi-bin/cgi_link'
+        : 'https://3dsgate-dev.borica.bg/cgi-bin/cgi_link');
     const backref = process.env.BORICA_BACKREF_URL?.trim() || 'https://racketpoint.bg/api/payments/borica/callback';
     const fields: Record<string, string> = {
       TERMINAL: terminal,
