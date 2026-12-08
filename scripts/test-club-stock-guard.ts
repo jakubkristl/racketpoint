@@ -4,6 +4,7 @@ import {
   CARBOFLEX_125_XSPEED_ARTICLE,
   CARBOFLEX_125_XSPEED_CLUB_SKU,
   CARBOFLEX_125_XSPEED_FINAL_STOCK,
+  HEAD_CYBER_TOUR_ARTICLE,
   CARBOFLEX_OWNER_ADJUSTMENT_REASON,
   planCarboflexOnHand,
   stockAfterCatalogSync,
@@ -48,25 +49,39 @@ test('squashpoint seed stock cannot replace a pinned quantity', () => {
     incomingStock: 12,
     overwriteStock: true,
   }), 0);
+
+  assert.equal(stockAfterCatalogSync({
+    sku: HEAD_CYBER_TOUR_ARTICLE,
+    existingStock: 2,
+    incomingStock: 10,
+    overwriteStock: true,
+  }), 2);
+
+  assert.equal(stockAfterCatalogSync({
+    sku: HEAD_CYBER_TOUR_ARTICLE,
+    existingStock: null,
+    incomingStock: 10,
+    overwriteStock: true,
+  }), 0);
 });
 
 test('other products still follow the catalog sync stock rules', () => {
   assert.equal(stockAfterCatalogSync({
-    sku: '213054',
+    sku: '214152',
     existingStock: 3,
     incomingStock: 10,
     overwriteStock: false,
   }), 3);
 
   assert.equal(stockAfterCatalogSync({
-    sku: '213054',
+    sku: '214152',
     existingStock: 3,
     incomingStock: 10,
     overwriteStock: true,
   }), 10);
 
   assert.equal(stockAfterCatalogSync({
-    sku: '213054',
+    sku: '214152',
     existingStock: null,
     incomingStock: 10,
     overwriteStock: false,
