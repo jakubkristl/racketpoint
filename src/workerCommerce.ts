@@ -1,3 +1,4 @@
+import { summarizeSales } from './data/salesStats';
 import {
   CARBOFLEX_125_XSPEED_ARTICLE,
   CARBOFLEX_125_XSPEED_CLUB_SKU,
@@ -348,7 +349,7 @@ async function ensureTechTeeM(env: CommerceEnv) {
 }
 
 function effectiveUnitPrice(row: { selling_price: number; discount_price: number | null }, override?: number) {
-  if (typeof override === 'number' && Number.isFinite(override) && override >= 0) {
+  if (typeof override === 'number' && Number.isFinite(override) && override > 0) {
     return override;
   }
 
@@ -476,6 +477,10 @@ async function insertCodOrder(
 
     if (!product) {
       throw new Error(`Product not found for SKU: ${item.sku}`);
+    }
+
+    if (item.priceEur != null && !(Number.isFinite(item.priceEur) && item.priceEur > 0)) {
+      throw new Error('Sale price must be greater than 0.');
     }
 
     const onHand = Number(product.stock);
@@ -627,6 +632,80 @@ export async function updateStorefrontOrderStatus(request: Request, env: Commerc
 
   await env.DB.prepare('UPDATE orders SET status = ? WHERE id = ?').bind(status, orderId).run();
   return json({ ok: true, orderId, status });
+}
+
+function parseStoredOrderItems(value: unknown) {
+  try {
+    const parsed = typeof value === 'string' ? JSON.parse(value) : value;
+    if (!Array.isArray(parsed)) {
+      return [];
+    }
+
+    return parsed.map((item) => {
+      const line = item as { sku?: unknown; quantity?: unknown; priceEur?: unknown };
+      const price = line.priceEur == null ? undefined : Number(line.priceEur);
+      return {
+        sku: String(line.sku ?? ''),
+        quantity: Number(line.quantity ?? 1),
+        priceEur: price != null && Number.isFinite(price) ? price : undefined,
+      };
+    });
+  } catch {
+    return [];
+  }
+}
+
+/** Dashboard totals from D1. Onsite and website orders both count; amounts stay in euros. */
+export async function adminSalesStats(env: CommerceEnv) {
+  const [users, productCount, orderRows, productRows] = await Promise.all([
+    env.DB.prepare('SELECT COUNT(*) AS count FROM users').first<{ count: number }>(),
+    env.DB.prepare('SELECT COUNT(*) AS count FROM products').first<{ count: number }>(),
+    env.DB.prepare(
+      'SELECT status, total_amount, items, created_at FROM orders',
+    ).all<Record<string, unknown>>(),
+    env.DB.prepare(
+      'SELECT id, title, selling_price, discount_price, cost_price FROM products',
+    ).all<Record<string, unknown>>(),
+  ]);
+
+  const orders = (orderRows.results ?? []).map((row) => ({
+    status: String(row.status ?? 'Pending'),
+    createdAt: String(row.created_at ?? ''),
+    totalAmount: Number(row.total_amount ?? 0),
+    items: parseStoredOrderItems(row.items),
+  }));
+
+  const products = (productRows.results ?? []).map((row) => {
+    const selling = Number(row.selling_price ?? 0);
+    const discount = row.discount_price == null ? null : Number(row.discount_price);
+    const priceEur = discount != null && Number.isFinite(discount) && discount > 0 ? discount : selling;
+    return {
+      sku: String(row.id ?? ''),
+      name: String(row.title ?? ''),
+      priceEur: Number.isFinite(priceEur) ? priceEur : 0,
+      costEur: Number(row.cost_price ?? 0),
+    };
+  });
+
+  const summary = summarizeSales(orders, products);
+  const statusCounts = new Map<string, number>();
+  for (const order of orders) {
+    statusCounts.set(order.status, (statusCounts.get(order.status) ?? 0) + 1);
+  }
+
+  return json({
+    users: Number(users?.count ?? 0),
+    products: Number(productCount?.count ?? 0),
+    orders: orders.length,
+    revenueEur: summary.revenue,
+    orderStatuses: [...statusCounts.entries()].map(([status, count]) => ({ status, count })),
+    itemsSold: summary.itemsSold,
+    costEur: summary.cost,
+    profitEur: summary.profit,
+    soldWithoutCost: summary.soldWithoutCost,
+    bestsellers: summary.bestsellers,
+    monthlyProfit: summary.monthlyProfit,
+  });
 }
 
 export async function listStockMovements(env: CommerceEnv) {

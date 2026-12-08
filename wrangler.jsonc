@@ -8,13 +8,14 @@
 		"binding": "ASSETS",
 		"not_found_handling": "single-page-application",
 		// `/` is a static asset, so the worker never saw it. API routes were swallowed by the SPA fallback, so orders and onsite sales never ran.
-		"run_worker_first": ["/", "/api/*"]
+		"run_worker_first": ["/", "/api/*", "/product/*", "/sitemap.xml"]
 	},
 	"d1_databases": [
 		{
 			"binding": "DB",
 			"database_name": "racketpoint-db",
-			"database_id": "7a4e8be2-2ff4-4c51-a89b-c12190ab7ead"
+			"database_id": "7a4e8be2-2ff4-4c51-a89b-c12190ab7ead",
+			"migrations_dir": "migrations"
 		}
 	]
 }

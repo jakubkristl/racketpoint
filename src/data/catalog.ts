@@ -56,7 +56,13 @@ export type Product = {
   balance?: BalanceProfile;
   weightGrams?: number;
   attributes?: Record<string, string>;
+  /** When true, the product stays in admin and is omitted from the storefront. */
+  hidden?: boolean;
 };
+
+export function isProductHidden(product: { hidden?: boolean }) {
+  return product.hidden === true;
+}
 
 export function getProductSupplierSource(product: Pick<Product, 'brand' | 'imageUrl' | 'supplierSource'>) {
   if (product.supplierSource?.trim()) {

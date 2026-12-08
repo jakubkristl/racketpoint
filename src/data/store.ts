@@ -464,6 +464,10 @@ function loadSnapshot(): CmsState {
   return normalized;
 }
 
+function currentOrders(): OrderRecord[] {
+  return orderCache.length > 0 ? orderCache : loadOrders();
+}
+
 function loadOrders(): OrderRecord[] {
   const parsed = readJson<OrderRecord[]>(orderStorageKey) ?? readJson<OrderRecord[]>(legacyOrderStorageKey) ?? [];
   return parsed.map((order) => ({
@@ -646,6 +650,7 @@ function mapApiProductToCatalogProduct(item: any): Product {
     details: String(item.description ?? ''),
     badges: [],
     imageUrl: bestImageUrl || '',
+    hidden: item.hidden === true || item.hidden === 1 || item.hidden === '1',
     weightGrams: item.weightGrams == null ? undefined : Number(item.weightGrams),
     balance: typeof item.balance === 'string' ? item.balance as Product['balance'] : undefined,
     attributes: item.attributes && typeof item.attributes === 'object'
@@ -882,7 +887,7 @@ export function getStoreSnapshot(): StoreSnapshot {
     categories: defaultCategories,
     brands: snapshot.brands,
     products: productCache ?? hydrateProductImages(snapshot.products, []),
-    orders: orderCache.length > 0 ? orderCache : loadOrders(),
+    orders: currentOrders(),
   };
 }
 
@@ -900,7 +905,7 @@ export function updateCmsCollection<T extends CmsCollection>(collection: T, item
   saveStoreSnapshot(nextSnapshot);
   return {
     ...nextSnapshot,
-    orders: loadOrders(),
+    orders: currentOrders(),
   } satisfies StoreSnapshot;
 }
 
@@ -929,7 +934,7 @@ export function deleteCategory(categorySlug: string) {
     categories: nextCategories,
     brands: nextBrands,
     products: nextProducts,
-    orders: loadOrders(),
+    orders: currentOrders(),
   } satisfies StoreSnapshot;
 }
 
@@ -1105,10 +1110,14 @@ export async function updateProductApi(productSku: string, nextProduct: Product)
       weightGrams: nextProduct.weightGrams ?? null,
       balance: nextProduct.balance ?? null,
       rating: 4.5,
+      hidden: nextProduct.hidden === true,
     }),
   });
 
-  await parseResponse<any>(response);
+  const payload = await parseResponse<{ ok?: boolean; hiddenStored?: boolean }>(response);
+  if (nextProduct.hidden === true && payload.hiddenStored === false) {
+    throw new Error('Колоната hidden още не е в базата. Приложи миграцията migrations/0001_products_hidden.sql.');
+  }
   return updateProduct(productSku, nextProduct);
 }
 
