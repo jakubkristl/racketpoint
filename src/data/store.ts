@@ -1,6 +1,7 @@
 import {
   brands as defaultBrands,
   categories as defaultCategories,
+  isExcludedFromStorefront,
   products as defaultProducts,
   type Brand,
   type Category,
@@ -464,6 +465,10 @@ function loadSnapshot(): CmsState {
   return normalized;
 }
 
+function currentOrders(): OrderRecord[] {
+  return orderCache.length > 0 ? orderCache : loadOrders();
+}
+
 function loadOrders(): OrderRecord[] {
   const parsed = readJson<OrderRecord[]>(orderStorageKey) ?? readJson<OrderRecord[]>(legacyOrderStorageKey) ?? [];
   return parsed.map((order) => ({
@@ -646,6 +651,7 @@ function mapApiProductToCatalogProduct(item: any): Product {
     details: String(item.description ?? ''),
     badges: [],
     imageUrl: bestImageUrl || '',
+    hidden: item.hidden === true || item.hidden === 1 || item.hidden === '1',
     weightGrams: item.weightGrams == null ? undefined : Number(item.weightGrams),
     balance: typeof item.balance === 'string' ? item.balance as Product['balance'] : undefined,
     attributes: item.attributes && typeof item.attributes === 'object'
@@ -798,59 +804,87 @@ function mergeWithDefaultCatalog(base: Product[], references: Product[]) {
   return retagCatalogProducts(hydrateProductImages([...receptionPosExtras, ...patchedBase, ...otherExtras], references));
 }
 
+export function mergeLiveAndImportedProducts(liveProducts: Product[], importedProducts: Product[]) {
+  const liveBySku = new Map<string, Product>();
+  for (const product of liveProducts) {
+    if (!liveBySku.has(product.sku)) {
+      liveBySku.set(product.sku, product);
+    }
+  }
+
+  const seen = new Set<string>();
+  const combined: Product[] = [];
+
+  for (const product of importedProducts) {
+    const chosen = liveBySku.get(product.sku) ?? product;
+    if (seen.has(chosen.sku)) {
+      continue;
+    }
+    seen.add(chosen.sku);
+    combined.push(chosen);
+  }
+
+  for (const product of liveBySku.values()) {
+    if (seen.has(product.sku)) {
+      continue;
+    }
+    seen.add(product.sku);
+    combined.push(product);
+  }
+
+  return combined;
+}
+
+export function presentStorefrontProducts(products: Product[]) {
+  const seen = new Set<string>();
+  const unique: Product[] = [];
+
+  for (const product of products) {
+    if (isExcludedFromStorefront(product) || seen.has(product.sku)) {
+      continue;
+    }
+    seen.add(product.sku);
+    unique.push(product);
+  }
+
+  return unique;
+}
+
+export function assembleStorefrontCatalog(liveProducts: Product[], importedProducts: Product[]) {
+  const combined = mergeLiveAndImportedProducts(liveProducts, importedProducts);
+  return presentStorefrontProducts(mergeWithDefaultCatalog(combined, importedProducts));
+}
+
+function cacheStorefrontProducts(products: Product[]) {
+  productCache = products;
+  return products;
+}
+
 export async function fetchProducts() {
   const [mapped, referenceCatalog] = await Promise.all([
     fetchProductsFromApi().catch(() => [] as Product[]),
     fetchImportedSquashpointProducts().catch(() => [] as Product[]),
   ]);
 
-  if (referenceCatalog.length > 0) {
-    const overrideBySku = new Map(mapped.map((product) => [product.sku, product] as const));
-    const combined = referenceCatalog.map((product) => overrideBySku.get(product.sku) ?? product);
-
-    for (const product of mapped) {
-      if (!referenceCatalog.some((reference) => reference.sku === product.sku)) {
-        combined.push(product);
-      }
-    }
-
-    const normalized = mergeWithDefaultCatalog(combined, referenceCatalog);
-    productCache = normalized;
-    return normalized;
+  if (referenceCatalog.length > 0 || mapped.length > 0) {
+    return cacheStorefrontProducts(assembleStorefrontCatalog(mapped, referenceCatalog));
   }
 
-  if (mapped.length === 0) {
-    const seeded = await requestCatalogSeed().catch(() => false);
+  const seeded = await requestCatalogSeed().catch(() => false);
 
-    if (seeded) {
-      const retry = await fetchProductsFromApi().catch(() => [] as Product[]);
-      if (retry.length > 0) {
-        const normalized = mergeWithDefaultCatalog(retry, referenceCatalog);
-        productCache = normalized;
-        return normalized;
-      }
+  if (seeded) {
+    const retry = await fetchProductsFromApi().catch(() => [] as Product[]);
+    if (retry.length > 0) {
+      return cacheStorefrontProducts(assembleStorefrontCatalog(retry, referenceCatalog));
     }
-
-    const localStarterCatalog = loadSnapshot().products;
-    if (localStarterCatalog.length > 0) {
-      const normalized = mergeWithDefaultCatalog(localStarterCatalog, referenceCatalog);
-      productCache = normalized;
-      return normalized;
-    }
-
-    const imported = referenceCatalog;
-    if (imported.length > 0) {
-      const normalized = mergeWithDefaultCatalog(imported, imported);
-      productCache = normalized;
-      return normalized;
-    }
-
-    return [];
   }
 
-  const normalized = mergeWithDefaultCatalog(mapped, referenceCatalog);
-  productCache = normalized;
-  return normalized;
+  const localStarterCatalog = loadSnapshot().products;
+  if (localStarterCatalog.length > 0) {
+    return cacheStorefrontProducts(assembleStorefrontCatalog(localStarterCatalog, referenceCatalog));
+  }
+
+  return [];
 }
 
 export async function fetchOrders(options?: { includeAll?: boolean }) {
@@ -876,7 +910,7 @@ export async function loadStoreSnapshot() {
   return {
     categories: defaultCategories,
     brands: cms.brands,
-    products,
+    products: presentStorefrontProducts(products),
     orders,
   } satisfies StoreSnapshot;
 }
@@ -887,8 +921,8 @@ export function getStoreSnapshot(): StoreSnapshot {
   return {
     categories: defaultCategories,
     brands: snapshot.brands,
-    products: productCache ?? hydrateProductImages(snapshot.products, []),
-    orders: orderCache.length > 0 ? orderCache : loadOrders(),
+    products: presentStorefrontProducts(productCache ?? hydrateProductImages(snapshot.products, [])),
+    orders: currentOrders(),
   };
 }
 
@@ -906,7 +940,7 @@ export function updateCmsCollection<T extends CmsCollection>(collection: T, item
   saveStoreSnapshot(nextSnapshot);
   return {
     ...nextSnapshot,
-    orders: loadOrders(),
+    orders: currentOrders(),
   } satisfies StoreSnapshot;
 }
 
@@ -935,7 +969,7 @@ export function deleteCategory(categorySlug: string) {
     categories: nextCategories,
     brands: nextBrands,
     products: nextProducts,
-    orders: loadOrders(),
+    orders: currentOrders(),
   } satisfies StoreSnapshot;
 }
 
@@ -1125,10 +1159,14 @@ export async function updateProductApi(productSku: string, nextProduct: Product)
       weightGrams: nextProduct.weightGrams ?? null,
       balance: nextProduct.balance ?? null,
       rating: 4.5,
+      hidden: nextProduct.hidden === true,
     }),
   });
 
-  await parseResponse<any>(response);
+  const payload = await parseResponse<{ ok?: boolean; hiddenStored?: boolean }>(response);
+  if (nextProduct.hidden === true && payload.hiddenStored === false) {
+    throw new Error('Колоната hidden още не е в базата. Приложи миграцията migrations/0001_products_hidden.sql.');
+  }
   return updateProduct(productSku, nextProduct);
 }
 

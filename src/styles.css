@@ -1006,6 +1006,20 @@ button {
   padding-top: 4px;
 }
 
+.admin-hidden-badge {
+  display: inline-block;
+  margin-left: 8px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #5c5346;
+  color: #fff;
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  vertical-align: middle;
+}
+
 .admin-onsite-sale-hint {
   color: var(--muted);
   font-size: 0.86rem;

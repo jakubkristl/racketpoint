@@ -1,8 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, Navigate, Route, Routes, useLocation, useParams } from 'react-router-dom';
 import HomePage from './pages/HomePage';
 import CategoryPage from './pages/CategoryPage';
-import type { CategorySlug } from './data/catalog';
+import { isProductHidden, type CategorySlug } from './data/catalog';
 import AdminPage from './pages/AdminPage';
 import { findProductBySku, getStoreSnapshot, loadStoreSnapshot, saveStoreSnapshot, type StoreSnapshot } from './data/store';
 import { isAdminAuthenticated } from './data/adminAuth';
@@ -74,7 +74,7 @@ function CategoryRoute({
 
   const category = categoryBySlug.get(slug as CategorySlug)!;
   const relatedBrands = snapshot.brands.filter((brand) => brand.categorySlugs.includes(category.slug));
-  const productsForCategory = snapshot.products.filter((product) => product.categorySlug === category.slug);
+  const productsForCategory = snapshot.products.filter((product) => product.categorySlug === category.slug && !isProductHidden(product));
 
   return (
     <CategoryPage
@@ -104,8 +104,18 @@ function ProductRoute({
     return <main className="page-shell"><p>Зареждане...</p></main>;
   }
 
-  if (!product) {
-    return <Navigate replace to="/" />;
+  if (!product || isProductHidden(product)) {
+    return (
+      <main className="page-shell">
+        <div className="hero">
+          <h1>Продуктът не е намерен.</h1>
+          <p className="intro">Този артикул не е в магазина.</p>
+          <div className="hero-actions">
+            <Link className="button button-primary" to="/">Начало</Link>
+          </div>
+        </div>
+      </main>
+    );
   }
 
   return <ProductDetailPage product={product} onAddToCart={onAddToCart} />;
@@ -118,17 +128,22 @@ function FavoritesRoute({
   snapshot: StoreSnapshot;
   onAddToCart: (sku: string) => void;
 }) {
-  return <FavoritesPage products={snapshot.products} onAddToCart={onAddToCart} />;
+  return <FavoritesPage products={snapshot.products.filter((product) => !isProductHidden(product))} onAddToCart={onAddToCart} />;
 }
 
 function App() {
   const [store, setStore] = useState<StoreSnapshot>(() => getStoreSnapshot());
+  const storeLoadId = useRef(0);
   const [catalogReady, setCatalogReady] = useState(false);
   const [isAdminAuthed, setIsAdminAuthed] = useState(() => isAdminAuthenticated());
   const [cartLines, setCartLines] = useState<CartLine[]>(() => loadCartLines());
   const [cookieSettingsOpen, setCookieSettingsOpen] = useState(false);
   const location = useLocation();
   const checkoutRetryToken = location.search.includes('checkout=retry') ? location.search : '';
+  const storefrontProducts = useMemo(
+    () => store.products.filter((product) => !isProductHidden(product)),
+    [store.products],
+  );
   const isAdminRoute = location.pathname.startsWith('/admin');
   const isAccountRoute = location.pathname.startsWith('/account');
   const isPaymentResultRoute = location.pathname.startsWith('/payments/borica/result');
@@ -147,34 +162,35 @@ function App() {
     : undefined;
 
   useEffect(() => {
-    let canceled = false;
-
-    async function bootstrapStore() {
-      const snapshot = await loadStoreSnapshot().catch(() => getStoreSnapshot());
-      if (!canceled) {
-        setStore(snapshot);
-        setCatalogReady(true);
-      }
-    }
-
-    bootstrapStore();
-
-    return () => {
-      canceled = true;
-    };
-  }, []);
-
-  useEffect(() => {
     function handleAuthChanged() {
       setIsAdminAuthed(isAdminAuthenticated());
-      loadStoreSnapshot()
-        .then((snapshot) => setStore(snapshot))
-        .catch(() => undefined);
     }
 
     window.addEventListener('racketpoint:auth-changed', handleAuthChanged as EventListener);
     return () => window.removeEventListener('racketpoint:auth-changed', handleAuthChanged as EventListener);
   }, []);
+
+  useEffect(() => {
+    const loadId = ++storeLoadId.current;
+    let canceled = false;
+
+    loadStoreSnapshot()
+      .then((snapshot) => {
+        if (!canceled && loadId === storeLoadId.current) {
+          setStore(snapshot);
+          setCatalogReady(true);
+        }
+      })
+      .catch(() => {
+        if (!canceled && loadId === storeLoadId.current) {
+          setCatalogReady(true);
+        }
+      });
+
+    return () => {
+      canceled = true;
+    };
+  }, [isAdminAuthed]);
 
   useEffect(() => {
     if (typeof window !== 'undefined') {
@@ -194,6 +210,7 @@ function App() {
   }, [store.products]);
 
   function handleSnapshotChange(nextSnapshot: StoreSnapshot) {
+    storeLoadId.current += 1;
     const normalizedSnapshot = normalizeSnapshot(nextSnapshot);
     setStore(normalizedSnapshot);
     saveStoreSnapshot(normalizedSnapshot);
@@ -247,7 +264,7 @@ function App() {
           element={
             <HomePage
               categories={store.categories}
-              products={store.products}
+              products={storefrontProducts}
               onAddToCart={handleAddToCart}
             />
           }
@@ -259,7 +276,7 @@ function App() {
           path="/checkout"
           element={(
             <CheckoutPage
-              products={store.products}
+              products={storefrontProducts}
               lines={cartLines}
               onIncrement={handleIncrementCartLine}
               onDecrement={handleDecrementCartLine}
@@ -311,7 +328,7 @@ function App() {
 
       {location.pathname !== '/admin' && !isCheckoutRoute && location.pathname !== '/payments/borica/result' ? (
         <CartDrawer
-          products={store.products}
+          products={storefrontProducts}
           lines={cartLines}
           autoOpenToken={checkoutRetryToken}
           onIncrement={handleIncrementCartLine}

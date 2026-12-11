@@ -1,9 +1,8 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   createProductApi,
   deleteProductApi,
   exportStoreSnapshot,
-  fetchOrders,
   importStoreSnapshot,
   loadStoreSnapshot,
   resetStoreSnapshot,
@@ -27,6 +26,8 @@ import { signInAdmin, signOutAdmin } from '../data/adminAuth';
 import type { ChangeEvent, FormEvent } from 'react';
 import BrandLogo from '../components/BrandLogo';
 import { getAuthHeaders, getSessionUser } from '../data/accountStore';
+import { parsePositivePriceEuros, parsePriceInputToEuros } from '../data/priceInput';
+import { summarizeSales } from '../data/salesStats';
 
 type AdminPageProps = {
   snapshot: StoreSnapshot;
@@ -41,7 +42,77 @@ type AdminStats = {
   orders: number;
   revenueEur: number;
   orderStatuses: Array<{ status: string; count: number }>;
+  itemsSold?: number;
+  costEur?: number;
+  profitEur?: number;
+  soldWithoutCost?: number;
+  bestsellers?: Array<{ sku: string; quantity: number; name: string }>;
+  monthlyProfit?: Array<{ month: string; profit: number }>;
 };
+
+function formatEditableEuros(value: number | undefined) {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return '';
+  }
+
+  return value.toFixed(2);
+}
+
+function AdminMoneyInput({
+  valueEur,
+  onCommit,
+  placeholder,
+  allowEmpty = false,
+}: {
+  valueEur: number | undefined;
+  onCommit: (euros: number | undefined) => void;
+  placeholder?: string;
+  allowEmpty?: boolean;
+}) {
+  const [text, setText] = useState(() => formatEditableEuros(valueEur));
+  const focused = useRef(false);
+
+  useEffect(() => {
+    if (!focused.current) {
+      setText(formatEditableEuros(valueEur));
+    }
+  }, [valueEur]);
+
+  return (
+    <input
+      inputMode="decimal"
+      placeholder={placeholder}
+      value={text}
+      onFocus={() => {
+        focused.current = true;
+      }}
+      onChange={(event) => setText(event.target.value)}
+      onBlur={() => {
+        focused.current = false;
+        const trimmed = text.trim();
+        if (!trimmed) {
+          if (allowEmpty) {
+            onCommit(undefined);
+            setText('');
+            return;
+          }
+
+          setText(formatEditableEuros(valueEur));
+          return;
+        }
+
+        const euros = parsePriceInputToEuros(trimmed);
+        if (euros == null) {
+          setText(formatEditableEuros(valueEur));
+          return;
+        }
+
+        onCommit(euros);
+        setText(euros.toFixed(2));
+      }}
+    />
+  );
+}
 
 type StockMovementRecord = {
   id: string;
@@ -273,6 +344,7 @@ function AdminPage({ snapshot, onSnapshotChange, isAuthenticated, onAuthChange }
   const [isCatalogSyncing, setIsCatalogSyncing] = useState(false);
   const [soldOnsiteOpen, setSoldOnsiteOpen] = useState(false);
   const [soldOnsiteQty, setSoldOnsiteQty] = useState('1');
+  const [soldOnsitePrice, setSoldOnsitePrice] = useState('');
   const [soldOnsiteNote, setSoldOnsiteNote] = useState('onsite');
   const [isSoldOnsiteSubmitting, setIsSoldOnsiteSubmitting] = useState(false);
 
@@ -293,69 +365,21 @@ function AdminPage({ snapshot, onSnapshotChange, isAuthenticated, onAuthChange }
 
     return matches.slice(0, 50);
   }, [productQuery, snapshot.products]);
-  const salesStats = useMemo(() => {
-    const productBySku = new Map(snapshot.products.map((product) => [product.sku, product] as const));
-    const soldBySku = new Map<string, number>();
-    const monthlyProfitByMonth = new Map<string, number>();
-    let itemsSold = 0;
-    let revenue = 0;
-    let cost = 0;
-    let soldWithoutCost = 0;
-
-    for (const order of snapshot.orders) {
-      // Cancelled/Refunded probes and voids must not distort shop P&L.
-      if (order.status === 'Cancelled' || order.status === 'Refunded') {
-        continue;
+  const salesStats = useMemo(
+    () => summarizeSales(snapshot.orders, snapshot.products),
+    [snapshot.orders, snapshot.products],
+  );
+  const dashboardSales = adminStats && typeof adminStats.itemsSold === 'number'
+    ? {
+        itemsSold: adminStats.itemsSold,
+        revenue: adminStats.revenueEur,
+        cost: adminStats.costEur ?? 0,
+        profit: adminStats.profitEur ?? (adminStats.revenueEur - (adminStats.costEur ?? 0)),
+        soldWithoutCost: adminStats.soldWithoutCost ?? 0,
+        bestsellers: adminStats.bestsellers ?? [],
+        monthlyProfit: adminStats.monthlyProfit ?? [],
       }
-
-      const monthKey = order.createdAt.slice(0, 7);
-      let monthProfit = monthlyProfitByMonth.get(monthKey) ?? 0;
-
-      for (const line of order.items) {
-        const quantity = line.quantity;
-        const product = productBySku.get(line.sku);
-        const unitPrice = line.priceEur ?? product?.priceEur ?? parsePriceValue(product?.price);
-        const unitCost = product?.costEur;
-
-        itemsSold += quantity;
-        revenue += unitPrice * quantity;
-        soldBySku.set(line.sku, (soldBySku.get(line.sku) ?? 0) + quantity);
-
-        if (typeof unitCost === 'number') {
-          cost += unitCost * quantity;
-          monthProfit += (unitPrice - unitCost) * quantity;
-        } else {
-          soldWithoutCost += quantity;
-          monthProfit += unitPrice * quantity;
-        }
-      }
-
-      monthlyProfitByMonth.set(monthKey, monthProfit);
-    }
-
-    const bestsellers = [...soldBySku.entries()]
-      .sort((a, b) => b[1] - a[1])
-      .slice(0, 5)
-      .map(([sku, quantity]) => ({
-        sku,
-        quantity,
-        name: productBySku.get(sku)?.name ?? sku,
-      }));
-
-    const monthlyProfit = [...monthlyProfitByMonth.entries()]
-      .sort((a, b) => a[0].localeCompare(b[0]))
-      .map(([month, profit]) => ({ month, profit }));
-
-    return {
-      itemsSold,
-      revenue,
-      cost,
-      profit: revenue - cost,
-      soldWithoutCost,
-      bestsellers,
-      monthlyProfit,
-    };
-  }, [snapshot.orders, snapshot.products]);
+    : salesStats;
   const paymentStats = useMemo(() => {
     const countable = snapshot.orders.filter(
       (order) => order.status !== 'Cancelled' && order.status !== 'Refunded',
@@ -371,33 +395,43 @@ function AdminPage({ snapshot, onSnapshotChange, isAuthenticated, onAuthChange }
     };
   }, [snapshot.orders]);
 
+  function refreshAdminStats() {
+    return fetch('/api/admin/stats', { headers: getAuthHeaders() })
+      .then((response) => {
+        if (!response.ok) {
+          throw new Error('Stats request failed.');
+        }
+        return response.json();
+      })
+      .then((payload) => setAdminStats(payload as AdminStats))
+      .catch(() => setAdminStats(null));
+  }
+
   useEffect(() => {
     if (!isAuthenticated) {
       return;
     }
 
-    loadStoreSnapshot()
-      .then((nextSnapshot) => onSnapshotChange(nextSnapshot))
-      .catch(() => undefined);
+    let cancelled = false;
 
-    fetchOrders({ includeAll: getSessionUser()?.role === 'ADMIN' })
-      .then((orders) => {
-        onSnapshotChange({
-          ...snapshot,
-          orders,
-        });
-      })
-      .catch(() => undefined);
-
-    fetch('/api/admin/stats', { headers: getAuthHeaders() })
-      .then((response) => response.json())
-      .then((payload) => setAdminStats(payload as AdminStats))
-      .catch(() => setAdminStats(null));
+    refreshAdminStats();
 
     fetch('/api/admin/stock-movements', { headers: getAuthHeaders() })
       .then((response) => response.json())
-      .then((payload) => setStockMovements(Array.isArray(payload) ? payload as StockMovementRecord[] : []))
-      .catch(() => setStockMovements([]));
+      .then((payload) => {
+        if (!cancelled) {
+          setStockMovements(Array.isArray(payload) ? payload as StockMovementRecord[] : []);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setStockMovements([]);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
   }, [isAuthenticated]);
 
   function persistAndSelect(nextSnapshot: StoreSnapshot, statusMessage: string) {
@@ -489,7 +523,7 @@ function AdminPage({ snapshot, onSnapshotChange, isAuthenticated, onAuthChange }
     patchSelectedProduct({ badges: nextBadges });
   }
 
-  function applySelectedSalePrice(rawSalePrice: string) {
+  function applySelectedSalePrice(sale: number | undefined) {
     if (!selectedProduct) {
       return;
     }
@@ -497,8 +531,7 @@ function AdminPage({ snapshot, onSnapshotChange, isAuthenticated, onAuthChange }
     const regular = typeof selectedProduct.priceEur === 'number'
       ? selectedProduct.priceEur
       : parsePriceValue(selectedProduct.price);
-    const sale = Number.parseFloat(rawSalePrice);
-    const onSale = Number.isFinite(sale) && sale > 0 && sale < regular;
+    const onSale = typeof sale === 'number' && sale > 0 && sale < regular;
     const nextBadges = selectedProduct.badges.filter((item) => item !== 'SALE');
 
     patchSelectedProduct({
@@ -555,10 +588,10 @@ function AdminPage({ snapshot, onSnapshotChange, isAuthenticated, onAuthChange }
     }
 
     const normalizedSku = `${quickSportSlug.slice(0, 2).toUpperCase()}-${quickProductType.slice(0, 2).toUpperCase()}-${Date.now().toString(36).slice(-4).toUpperCase()}`;
-    const numericPrice = Number.parseFloat(quickPriceEur);
-    const safePrice = Number.isFinite(numericPrice) ? numericPrice : 0;
-    const numericSale = Number.parseFloat(quickSaleEur);
-    const onSale = Number.isFinite(numericSale) && numericSale > 0 && numericSale < safePrice;
+    const numericPrice = parsePriceInputToEuros(quickPriceEur);
+    const safePrice = numericPrice ?? 0;
+    const numericSale = parsePriceInputToEuros(quickSaleEur);
+    const onSale = numericSale != null && numericSale > 0 && numericSale < safePrice;
     const nextBadges = (quickBadges.length > 0 ? [...quickBadges] : ['NEW'])
       .filter((badge) => badge !== 'SALE');
 
@@ -570,7 +603,7 @@ function AdminPage({ snapshot, onSnapshotChange, isAuthenticated, onAuthChange }
       brand: quickBrand.trim() || 'Karakal',
       price: `€${safePrice.toFixed(2)}`,
       priceEur: safePrice,
-      salePriceEur: onSale ? numericSale : undefined,
+      salePriceEur: onSale ? numericSale ?? undefined : undefined,
       originalPriceEur: onSale ? safePrice : undefined,
       details: `${quickProductType} for ${quickSportSlug} category.`,
       badges: onSale ? [...nextBadges, 'SALE'] : nextBadges,
@@ -670,6 +703,28 @@ function AdminPage({ snapshot, onSnapshotChange, isAuthenticated, onAuthChange }
     }
   }
 
+  async function handleToggleProductHidden() {
+    if (!selectedProduct) {
+      return;
+    }
+
+    const nextHidden = selectedProduct.hidden !== true;
+    const nextProduct = { ...selectedProduct, hidden: nextHidden };
+
+    try {
+      await updateProductApi(selectedProduct.sku, nextProduct);
+      onSnapshotChange({
+        ...snapshot,
+        products: snapshot.products.map((product) => (
+          product.sku === selectedProduct.sku ? nextProduct : product
+        )),
+      });
+      setMessage(nextHidden ? 'Продуктът е скрит от магазина.' : 'Продуктът отново е видим в магазина.');
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : 'Промяната на видимостта не успя. Приложи миграцията за hidden, ако колоната още я няма.');
+    }
+  }
+
   async function handleSaveSelectedProduct() {
     if (!selectedProduct) {
       return;
@@ -690,6 +745,7 @@ function AdminPage({ snapshot, onSnapshotChange, isAuthenticated, onAuthChange }
     }
 
     setSoldOnsiteQty('1');
+    setSoldOnsitePrice(getEffectiveUnitPrice(selectedProduct).toFixed(2));
     setSoldOnsiteNote('onsite');
     setSoldOnsiteOpen(true);
     setMessage('');
@@ -727,7 +783,12 @@ function AdminPage({ snapshot, onSnapshotChange, isAuthenticated, onAuthChange }
       return;
     }
 
-    const unitPrice = getEffectiveUnitPrice(selectedProduct);
+    const unitPrice = parsePositivePriceEuros(soldOnsitePrice);
+    if (unitPrice == null) {
+      setMessage('Цената трябва да е по-голяма от 0.');
+      return;
+    }
+
     const note = soldOnsiteNote.trim() || 'onsite';
 
     setIsSoldOnsiteSubmitting(true);
@@ -764,6 +825,7 @@ function AdminPage({ snapshot, onSnapshotChange, isAuthenticated, onAuthChange }
       }
 
       setSoldOnsiteOpen(false);
+      await refreshAdminStats();
       setMessage(`Sold onsite: ${selectedProduct.name} × ${quantity} → ${reference} (Delivered). Stock −${quantity}.`);
     } catch (error) {
       setMessage(error instanceof Error ? error.message : 'Sold onsite не успя.');
@@ -950,7 +1012,10 @@ function AdminPage({ snapshot, onSnapshotChange, isAuthenticated, onAuthChange }
                 type="button"
                 onClick={() => setSelectedProductSku(product.sku)}
               >
-                <strong>{product.name}</strong>
+                <strong>
+                  {product.name}
+                  {product.hidden ? <span className="admin-hidden-badge">Hidden</span> : null}
+                </strong>
                 <span>
                   {product.brand}
                   {typeof product.salePriceEur === 'number' && typeof product.originalPriceEur === 'number' && product.salePriceEur < product.originalPriceEur
@@ -1044,30 +1109,39 @@ function AdminPage({ snapshot, onSnapshotChange, isAuthenticated, onAuthChange }
                   Марка
                   <input value={selectedProduct.brand} onChange={(event) => updateProductField('brand', event.target.value)} />
                 </label>
+                <label className="admin-checkbox-option">
+                  <input
+                    type="checkbox"
+                    checked={selectedProduct.hidden === true}
+                    onChange={handleToggleProductHidden}
+                  />
+                  <span>Скрит от магазина</span>
+                  {selectedProduct.hidden ? <span className="admin-hidden-badge">Hidden</span> : null}
+                </label>
                 <label>
                   Цена EUR
-                  <input
-                    value={selectedProduct.priceEur?.toString() ?? ''}
-                    onChange={(event) => {
-                      const numeric = Number.parseFloat(event.target.value);
-                      if (!Number.isFinite(numeric)) {
+                  <AdminMoneyInput
+                    valueEur={selectedProduct.priceEur}
+                    onCommit={(euros) => {
+                      if (euros == null) {
                         return;
                       }
 
                       patchSelectedProduct({
-                        priceEur: numeric,
-                        price: `€${numeric.toFixed(2)}`,
-                        originalPriceEur: typeof selectedProduct.salePriceEur === 'number' ? numeric : selectedProduct.originalPriceEur,
+                        priceEur: euros,
+                        price: `€${euros.toFixed(2)}`,
+                        originalPriceEur: typeof selectedProduct.salePriceEur === 'number' ? euros : selectedProduct.originalPriceEur,
                       });
                     }}
                   />
                 </label>
                 <label>
                   Промо цена EUR
-                  <input
-                    value={selectedProduct.salePriceEur?.toString() ?? ''}
-                    onChange={(event) => applySelectedSalePrice(event.target.value)}
+                  <AdminMoneyInput
+                    valueEur={selectedProduct.salePriceEur}
+                    allowEmpty
                     placeholder="Празно = без акция"
+                    onCommit={applySelectedSalePrice}
                   />
                 </label>
 
@@ -1130,7 +1204,11 @@ function AdminPage({ snapshot, onSnapshotChange, isAuthenticated, onAuthChange }
                 </label>
                 <label>
                   Себестойност EUR
-                  <input value={selectedProduct.costEur?.toString() ?? ''} onChange={(event) => updateProductField('costEur', event.target.value)} />
+                  <AdminMoneyInput
+                    valueEur={selectedProduct.costEur}
+                    allowEmpty
+                    onCommit={(euros) => patchSelectedProduct({ costEur: euros })}
+                  />
                 </label>
                 <label>
                   Наличност (бр.)
@@ -1368,19 +1446,19 @@ function AdminPage({ snapshot, onSnapshotChange, isAuthenticated, onAuthChange }
             <div className="admin-stats-grid">
               <article className="admin-stat-card">
                 <h3>Items sold</h3>
-                <strong>{salesStats.itemsSold}</strong>
+                <strong>{dashboardSales.itemsSold}</strong>
               </article>
               <article className="admin-stat-card">
                 <h3>Revenue</h3>
-                <strong>{formatEur(salesStats.revenue)}</strong>
+                <strong>{formatEur(dashboardSales.revenue)}</strong>
               </article>
               <article className="admin-stat-card">
                 <h3>Cost</h3>
-                <strong>{formatEur(salesStats.cost)}</strong>
+                <strong>{formatEur(dashboardSales.cost)}</strong>
               </article>
               <article className="admin-stat-card">
                 <h3>Profit</h3>
-                <strong>{formatEur(salesStats.profit)}</strong>
+                <strong>{formatEur(dashboardSales.profit)}</strong>
               </article>
             </div>
 
@@ -1402,9 +1480,9 @@ function AdminPage({ snapshot, onSnapshotChange, isAuthenticated, onAuthChange }
             <div className="admin-stats-grid">
               <article className="admin-stat-card">
                 <h3>Bestsellers</h3>
-                {salesStats.bestsellers.length > 0 ? (
+                {dashboardSales.bestsellers.length > 0 ? (
                   <ul className="admin-stat-list">
-                    {salesStats.bestsellers.map((item) => (
+                    {dashboardSales.bestsellers.map((item) => (
                       <li key={item.sku}>{item.name} ({item.quantity})</li>
                     ))}
                   </ul>
@@ -1414,9 +1492,9 @@ function AdminPage({ snapshot, onSnapshotChange, isAuthenticated, onAuthChange }
               </article>
               <article className="admin-stat-card">
                 <h3>Monthly profit</h3>
-                {salesStats.monthlyProfit.length > 0 ? (
+                {dashboardSales.monthlyProfit.length > 0 ? (
                   <ul className="admin-stat-list">
-                    {salesStats.monthlyProfit.map((item) => (
+                    {dashboardSales.monthlyProfit.map((item) => (
                       <li key={item.month}>{item.month}: {formatEur(item.profit)}</li>
                     ))}
                   </ul>
@@ -1426,8 +1504,8 @@ function AdminPage({ snapshot, onSnapshotChange, isAuthenticated, onAuthChange }
               </article>
             </div>
 
-            {salesStats.soldWithoutCost > 0 ? (
-              <p className="form-status">{salesStats.soldWithoutCost} продадени артикула са без въведена себестойност и изкривяват печалбата.</p>
+            {dashboardSales.soldWithoutCost > 0 ? (
+              <p className="form-status">{dashboardSales.soldWithoutCost} продадени артикула са без въведена себестойност и изкривяват печалбата.</p>
             ) : null}
           </article>
 
@@ -1558,7 +1636,7 @@ function AdminPage({ snapshot, onSnapshotChange, isAuthenticated, onAuthChange }
             <p className="eyebrow">Sold onsite</p>
             <h2 id="sold-onsite-title">{selectedProduct.name}</h2>
             <p className="admin-confirm-copy">
-              Създава нормална COD поръчка: stock −qty и печалбата в таблото. Цена = list/sale.
+              Създава нормална COD поръчка: stock −qty и печалбата в таблото. Можеш да въведеш друга цена.
             </p>
             <div className="admin-form-grid">
               <label>
@@ -1575,9 +1653,10 @@ function AdminPage({ snapshot, onSnapshotChange, isAuthenticated, onAuthChange }
               <label>
                 Цена EUR
                 <input
-                  type="text"
-                  value={formatEur(getEffectiveUnitPrice(selectedProduct))}
-                  readOnly
+                  inputMode="decimal"
+                  value={soldOnsitePrice}
+                  onChange={(event) => setSoldOnsitePrice(event.target.value)}
+                  disabled={isSoldOnsiteSubmitting}
                 />
               </label>
               <label className="full-width">

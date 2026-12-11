@@ -2,7 +2,7 @@ import type { Product } from './catalog';
 
 export const MADE_TO_ORDER_LABEL = 'Поръчва се при заявка';
 export const MADE_TO_ORDER_DETAIL_LABEL = 'Наличност: изчерпано, поръчва се при заявка';
-export const MADE_TO_ORDER_DELIVERY_NOTE = 'Доставка 7-14 дни';
+export const MADE_TO_ORDER_DELIVERY_NOTE = 'Доставка ~7 работни дни';
 export const IN_STOCK_LABEL = 'Налично';
 
 export function isMadeToOrder(product: Pick<Product, 'stock'>) {

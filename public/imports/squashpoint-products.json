@@ -6506,7 +6506,7 @@
     "sub_category": "Footwear",
     "cost_price": 67.17,
     "selling_price": 119.95,
-    "discount_price": 49.95,
+    "discount_price": null,
     "stock": 0,
     "images": [
       "https://cdn.webshopapp.com/shops/40033/files/480075157/unsquashable-y-4000.jpg",
@@ -27957,7 +27957,7 @@
     "cost_price": 31.2,
     "selling_price": 49,
     "discount_price": null,
-    "stock": 10,
+    "stock": 2,
     "images": [
       "/imports/product-images/head-cyber-tour.jpg"
     ],

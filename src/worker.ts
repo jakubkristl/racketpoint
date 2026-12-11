@@ -12,6 +12,9 @@ import {
 	applyOnsiteSaleNov142026,
 	applyOnsiteSaleNov152026,
 	applyOnsiteSaleNov172026,
+	applyOnsiteSaleNov212026,
+	applyOnsiteSaleNov282026,
+	applySquashpointInvoice248301,
 	applyVictorA170AListing,
 	applySellableCatalogSync,
 	blackFridayUnsquashableStatus,
@@ -20,6 +23,7 @@ import {
 	clearBlackFridayUnsquashableDiscount,
 	clearTestAuditOrders,
 	clearTestAuditOrdersStatus,
+	adminSalesStats,
 	createStorefrontOrder,
 	listStockMovements,
 	listStorefrontOrders,
@@ -31,6 +35,9 @@ import {
 	onsiteSaleNov14Status,
 	onsiteSaleNov15Status,
 	onsiteSaleNov17Status,
+	onsiteSaleNov21Status,
+	onsiteSaleNov28Status,
+	invoice248301Status,
 	victorA170AStatus,
 	paymentGatewaysResponse,
 	syncCatalogFromRequest,
@@ -55,6 +62,7 @@ type ProductPayload = {
 	costPrice?: number;
 	sellingPrice?: number;
 	discountPrice?: number | null;
+	hidden?: boolean;
 	stock?: number;
 	imageArray?: string[];
 	attributes?: Record<string, unknown>;
@@ -78,6 +86,9 @@ let onsiteSaleNov13Attempted = false;
 let onsiteSaleNov14Attempted = false;
 let onsiteSaleNov15Attempted = false;
 let onsiteSaleNov17Attempted = false;
+let onsiteSaleNov21Attempted = false;
+let onsiteSaleNov28Attempted = false;
+let squashpointInvoice248301Attempted = false;
 let victorA170AAttempted = false;
 let squashpointInvoice247673Attempted = false;
 let catalogPriceYtecDunlopAttempted = false;
@@ -88,6 +99,7 @@ let blackFridayUnsquashableAttempted = false;
 let auditCodCancelAttempted = false;
 let clearTestAuditOrdersAttempted = false;
 let sellableCatalogPumpRunning = false;
+let productHiddenColumnReady = false;
 
 const schema = `
 	CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY, name TEXT NOT NULL, email TEXT UNIQUE NOT NULL, password_hash TEXT NOT NULL, role TEXT NOT NULL, addresses TEXT NOT NULL DEFAULT '[]', created_at TEXT NOT NULL);
@@ -169,7 +181,79 @@ function productRow(row: Record<string, unknown>) {
 		subCategory: row.sub_category, costPrice: row.cost_price, sellingPrice: row.selling_price, discountPrice: row.discount_price,
 		stock: row.stock, imageArray: JSON.parse(String(row.images ?? '[]')), attributes: JSON.parse(String(row.attributes ?? '{}')),
 		sizes: JSON.parse(String(row.sizes ?? '[]')), weightGrams: row.weight_grams, balance: row.balance, rating: row.rating, createdAt: row.created_at,
+		hidden: row.hidden === 1 || row.hidden === true || row.hidden === '1',
 	};
+}
+
+async function hasProductHiddenColumn(env: { DB: D1Database }) {
+	if (productHiddenColumnReady) {
+		return true;
+	}
+
+	const info = await env.DB.prepare('PRAGMA table_info(products)').all<{ name: string }>();
+	productHiddenColumnReady = (info.results ?? []).some((column) => column.name === 'hidden');
+	return productHiddenColumnReady;
+}
+
+function xmlEscape(value: string) {
+	return value
+		.replace(/&/g, '&amp;')
+		.replace(/</g, '&lt;')
+		.replace(/>/g, '&gt;')
+		.replace(/"/g, '&quot;');
+}
+
+async function sitemapDocument(env: WorkerEnvironment) {
+	const hiddenReady = await hasProductHiddenColumn(env);
+	const sql = hiddenReady
+		? 'SELECT id FROM products WHERE COALESCE(hidden, 0) = 0 ORDER BY id'
+		: 'SELECT id FROM products ORDER BY id';
+	const rows = await env.DB.prepare(sql).all<{ id: string }>();
+	const origin = 'https://racketpoint.bg';
+	const urls = [
+		`${origin}/`,
+		`${origin}/category/squash`,
+		`${origin}/category/tennis`,
+		`${origin}/category/badminton`,
+		`${origin}/category/padel`,
+		`${origin}/category/table-tennis`,
+		...(rows.results ?? []).map((row) => `${origin}/product/${encodeURIComponent(row.id)}`),
+	];
+	const body = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls.map((loc) => `  <url><loc>${xmlEscape(loc)}</loc></url>`).join('\n')}\n</urlset>\n`;
+	return new Response(body, {
+		status: 200,
+		headers: {
+			'content-type': 'application/xml; charset=utf-8',
+			'cache-control': 'public, max-age=300',
+		},
+	});
+}
+
+async function productDocument(request: Request, env: WorkerEnvironment) {
+	const url = new URL(request.url);
+	let sku = '';
+	try {
+		sku = decodeURIComponent(url.pathname.replace(/^\/product\//, '').replace(/\/$/, ''));
+	} catch {
+		return env.ASSETS.fetch(request);
+	}
+	if (sku && await hasProductHiddenColumn(env)) {
+		const row = await env.DB.prepare('SELECT hidden FROM products WHERE id = ? LIMIT 1')
+			.bind(sku)
+			.first<{ hidden: number | null }>();
+		if (row && Number(row.hidden) === 1) {
+			const html = '<!doctype html><html lang="bg"><head><meta charset="utf-8"><title>Продуктът не е намерен</title></head><body><h1>Продуктът не е намерен.</h1><p><a href="/">Начало</a></p></body></html>';
+			return new Response(request.method === 'HEAD' ? null : html, {
+				status: 404,
+				headers: {
+					'content-type': 'text/html; charset=utf-8',
+					'cache-control': 'no-store',
+				},
+			});
+		}
+	}
+
+	return env.ASSETS.fetch(request);
 }
 
 async function products(request: Request, env: Env) {
@@ -190,7 +274,13 @@ async function products(request: Request, env: Env) {
 		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(id) DO UPDATE SET title=excluded.title,slug=excluded.slug,description=excluded.description,brand=excluded.brand,sport=excluded.sport,sub_category=excluded.sub_category,cost_price=excluded.cost_price,selling_price=excluded.selling_price,discount_price=excluded.discount_price,stock=excluded.stock,images=excluded.images,attributes=excluded.attributes,weight_grams=excluded.weight_grams,balance=excluded.balance,rating=excluded.rating`)
 		.bind(id, title, slug, text(body.description), text(body.brand), text(body.sport), text(body.subCategory), Math.max(0, numeric(body.costPrice)), Math.max(0, numeric(body.sellingPrice)), body.discountPrice == null ? null : Math.max(0, numeric(body.discountPrice)), Math.max(0, Math.trunc(numeric(body.stock))), JSON.stringify(body.imageArray ?? []), JSON.stringify(body.attributes ?? {}), '[]', body.weightGrams == null ? null : Math.trunc(numeric(body.weightGrams)), text(body.balance) || null, Math.max(0, numeric(body.rating, 4.5)), new Date().toISOString()).run();
-	return json({ id, ok: true }, request.method === 'POST' ? 201 : 200);
+	const hiddenStored = await hasProductHiddenColumn(env);
+	if (hiddenStored && typeof body.hidden === 'boolean') {
+		await env.DB.prepare('UPDATE products SET hidden = ? WHERE id = ?')
+			.bind(body.hidden ? 1 : 0, id)
+			.run();
+	}
+	return json({ id, ok: true, hiddenStored }, request.method === 'POST' ? 201 : 200);
 }
 
 async function maybeApplyOnsiteSale(env: WorkerEnvironment) {
@@ -283,6 +373,45 @@ async function maybeApplyOnsiteSaleNov17(env: WorkerEnvironment) {
 		await applyOnsiteSaleNov172026(env);
 	} catch {
 		onsiteSaleNov17Attempted = false;
+	}
+}
+
+async function maybeApplyOnsiteSaleNov21(env: WorkerEnvironment) {
+	if (onsiteSaleNov21Attempted) {
+		return;
+	}
+
+	onsiteSaleNov21Attempted = true;
+	try {
+		await applyOnsiteSaleNov212026(env);
+	} catch {
+		onsiteSaleNov21Attempted = false;
+	}
+}
+
+async function maybeApplySquashpointInvoice248301(env: WorkerEnvironment) {
+	if (squashpointInvoice248301Attempted) {
+		return;
+	}
+
+	squashpointInvoice248301Attempted = true;
+	try {
+		await applySquashpointInvoice248301(env);
+	} catch {
+		squashpointInvoice248301Attempted = false;
+	}
+}
+
+async function maybeApplyOnsiteSaleNov28(env: WorkerEnvironment) {
+	if (onsiteSaleNov28Attempted) {
+		return;
+	}
+
+	onsiteSaleNov28Attempted = true;
+	try {
+		await applyOnsiteSaleNov282026(env);
+	} catch {
+		onsiteSaleNov28Attempted = false;
 	}
 }
 
@@ -425,6 +554,9 @@ async function maybeApplyOpsMigrations(env: WorkerEnvironment) {
 	await maybeApplyOnsiteSaleNov14(env);
 	await maybeApplyOnsiteSaleNov15(env);
 	await maybeApplyOnsiteSaleNov17(env);
+	await maybeApplyOnsiteSaleNov21(env);
+	await maybeApplySquashpointInvoice248301(env);
+	await maybeApplyOnsiteSaleNov28(env);
 	await maybeApplyVictorA170A(env);
 	await maybeApplyShopPriceMatch(env);
 	await maybeApplyDunlopEyewearAndBallPrices(env);
@@ -614,6 +746,13 @@ export default {
 					return fail('Admin role required.', 403);
 				}
 				return updateStorefrontOrderStatus(request, env);
+			}
+			if (path === '/api/admin/stats' && request.method === 'GET') {
+				await env.DB.exec(schema);
+				if (!await isAdmin(request, env)) {
+					return fail('Admin role required.', 403);
+				}
+				return adminSalesStats(env);
 			}
 			if (path === '/api/admin/stock-movements' && request.method === 'GET') {
 				await env.DB.exec(schema);
@@ -810,6 +949,75 @@ export default {
 					return fail(error instanceof Error ? error.message : 'Onsite sale failed.', 500);
 				}
 			}
+			if (path === '/api/admin/onsite-sale-nov21' && request.method === 'GET') {
+				await env.DB.exec(schema);
+				try {
+					await maybeApplyOnsiteSaleNov21(env);
+					return await onsiteSaleNov21Status(env);
+				} catch (error) {
+					return fail(error instanceof Error ? error.message : 'Onsite sale status failed.', 500);
+				}
+			}
+			if (path === '/api/admin/onsite-sale-nov21' && request.method === 'POST') {
+				await env.DB.exec(schema);
+				if (!await isAdmin(request, env)) {
+					return fail('Admin role required.', 403);
+				}
+				onsiteSaleNov21Attempted = false;
+				try {
+					const result = await applyOnsiteSaleNov212026(env);
+					onsiteSaleNov21Attempted = true;
+					return json(result);
+				} catch (error) {
+					return fail(error instanceof Error ? error.message : 'Onsite sale failed.', 500);
+				}
+			}
+			if (path === '/api/admin/invoice-248301' && request.method === 'GET') {
+				await env.DB.exec(schema);
+				try {
+					await maybeApplySquashpointInvoice248301(env);
+					return await invoice248301Status(env);
+				} catch (error) {
+					return fail(error instanceof Error ? error.message : 'Invoice status failed.', 500);
+				}
+			}
+			if (path === '/api/admin/invoice-248301' && request.method === 'POST') {
+				await env.DB.exec(schema);
+				if (!await isAdmin(request, env)) {
+					return fail('Admin role required.', 403);
+				}
+				squashpointInvoice248301Attempted = false;
+				try {
+					const result = await applySquashpointInvoice248301(env);
+					squashpointInvoice248301Attempted = true;
+					return json(result);
+				} catch (error) {
+					return fail(error instanceof Error ? error.message : 'Invoice apply failed.', 500);
+				}
+			}
+			if (path === '/api/admin/onsite-sale-nov28' && request.method === 'GET') {
+				await env.DB.exec(schema);
+				try {
+					await maybeApplyOnsiteSaleNov28(env);
+					return await onsiteSaleNov28Status(env);
+				} catch (error) {
+					return fail(error instanceof Error ? error.message : 'Onsite sale status failed.', 500);
+				}
+			}
+			if (path === '/api/admin/onsite-sale-nov28' && request.method === 'POST') {
+				await env.DB.exec(schema);
+				if (!await isAdmin(request, env)) {
+					return fail('Admin role required.', 403);
+				}
+				onsiteSaleNov28Attempted = false;
+				try {
+					const result = await applyOnsiteSaleNov282026(env);
+					onsiteSaleNov28Attempted = true;
+					return json(result);
+				} catch (error) {
+					return fail(error instanceof Error ? error.message : 'Onsite sale failed.', 500);
+				}
+			}
 			if (path === '/api/admin/victor-a170-a' && request.method === 'GET') {
 				await env.DB.exec(schema);
 				try {
@@ -909,6 +1117,12 @@ export default {
 				} catch (error) {
 					return fail(error instanceof Error ? error.message : 'Clear test orders failed.', 500);
 				}
+			}
+			if ((request.method === 'GET' || request.method === 'HEAD') && path === '/sitemap.xml') {
+				return sitemapDocument(env);
+			}
+			if ((request.method === 'GET' || request.method === 'HEAD') && path.startsWith('/product/')) {
+				return productDocument(request, env);
 			}
 			if ((request.method === 'GET' || request.method === 'HEAD') && (path === '/return-policy' || path === '/return-policy/')) {
 				return returnPolicyDocument(request, env);
