@@ -12,6 +12,7 @@ import {
   syncCatalogProductsApi,
   type OrderRecord,
   type StoreSnapshot,
+  boricaOrderAction,
   updateOrderStatus,
   updateProductApi,
   createBrand,
@@ -191,6 +192,14 @@ function getPaymentStatusLabel(order: OrderRecord) {
     return 'Payment failed';
   }
 
+  if (order.payment?.status === 'reversed') {
+    return 'BORICA reversed';
+  }
+
+  if (order.payment?.status === 'pending' && order.paymentMethod === 'card') {
+    return 'BORICA pending';
+  }
+
   return order.paymentMethod === 'card' ? 'Card order' : 'Order request';
 }
 
@@ -322,6 +331,7 @@ function AdminPage({ snapshot, onSnapshotChange, isAuthenticated, onAuthChange }
   const [newBrand, setNewBrand] = useState<Brand>(newBrandTemplate);
   const [importText, setImportText] = useState('');
   const [message, setMessage] = useState('');
+  const [boricaBusy, setBoricaBusy] = useState<'status' | 'reversal' | null>(null);
   const [quickName, setQuickName] = useState('');
   const [quickBrand, setQuickBrand] = useState('Karakal');
   const [quickPriceEur, setQuickPriceEur] = useState('79.00');
@@ -656,6 +666,27 @@ function AdminPage({ snapshot, onSnapshotChange, isAuthenticated, onAuthChange }
 
     const nextSnapshot = deleteBrand(selectedBrand.name);
     persistAndSelect(nextSnapshot, 'Марката е изтрита.');
+  }
+
+  async function handleBoricaAction(action: 'status' | 'reversal') {
+    if (!selectedOrder) {
+      return;
+    }
+
+    setBoricaBusy(action);
+    try {
+      const result = await boricaOrderAction(selectedOrder.reference, action);
+      const nextSnapshot = await loadStoreSnapshot();
+      onSnapshotChange(nextSnapshot);
+      const rc = result.rc ? ` RC ${result.rc}` : '';
+      setMessage(action === 'reversal'
+        ? `Сторното е изпратено.${rc}`
+        : `Статусът е проверен при BORICA.${rc}`);
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : 'BORICA заявката не успя.');
+    } finally {
+      setBoricaBusy(null);
+    }
   }
 
   async function handleUpdateSelectedOrderStatus(nextStatus: OrderRecord['status']) {
@@ -1527,6 +1558,26 @@ function AdminPage({ snapshot, onSnapshotChange, isAuthenticated, onAuthChange }
                   </select>
                 </label>
                 <p className="admin-payment-pill">{getPaymentStatusLabel(selectedOrder)}</p>
+                {selectedOrder.paymentMethod === 'card' ? (
+                  <div className="admin-inline-actions">
+                    <button
+                      className="button button-secondary"
+                      type="button"
+                      disabled={boricaBusy !== null}
+                      onClick={() => handleBoricaAction('status')}
+                    >
+                      {boricaBusy === 'status' ? 'Проверка...' : 'Провери статус (TRTYPE 90)'}
+                    </button>
+                    <button
+                      className="button button-secondary"
+                      type="button"
+                      disabled={boricaBusy !== null || selectedOrder.payment?.status !== 'approved'}
+                      onClick={() => handleBoricaAction('reversal')}
+                    >
+                      {boricaBusy === 'reversal' ? 'Сторниране...' : 'Сторнирай (TRTYPE 24)'}
+                    </button>
+                  </div>
+                ) : null}
                 <p>{selectedOrder.notes || 'Няма бележки.'}</p>
                 <p>
                   Артикули:{' '}

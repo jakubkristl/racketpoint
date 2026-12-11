@@ -12,7 +12,8 @@
     "import:squashpoint": "node scripts/importSquashpoint.js",
     "bulk:build": "node scripts/buildBulkImportFromCsv.js",
     "bulk:fill": "tsx scripts/fillProductsCsvFromSources.ts",
-    "bulk:curate": "node scripts/curateProductsCsv.js"
+    "bulk:curate": "node scripts/curateProductsCsv.js",
+    "test:borica": "tsx --test tests/borica.test.ts"
   },
   "dependencies": {
     "@vercel/postgres": "^0.10.0",

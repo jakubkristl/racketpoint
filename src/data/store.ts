@@ -27,7 +27,7 @@ export type OrderInput = {
   notes?: string;
   payment?: {
     provider?: 'borica';
-    status?: 'pending' | 'approved' | 'failed' | 'cash_on_delivery';
+    status?: 'pending' | 'approved' | 'failed' | 'reversed' | 'cash_on_delivery';
     gatewayOrder?: string;
     rrn?: string;
     intRef?: string;
@@ -691,10 +691,16 @@ function mapOrderToRecord(order: any): OrderRecord {
         ? 'approved'
         : paymentStatus === 'failed'
           ? 'failed'
-          : paymentStatus === 'cash_on_delivery'
-            ? 'cash_on_delivery'
-            : 'pending',
+          : paymentStatus === 'reversed'
+            ? 'reversed'
+            : paymentStatus === 'cash_on_delivery'
+              ? 'cash_on_delivery'
+              : 'pending',
       gatewayOrder: typeof order.paymentReference === 'string' ? order.paymentReference : undefined,
+      rrn: typeof order.rrn === 'string' ? order.rrn : undefined,
+      intRef: typeof order.intRef === 'string' ? order.intRef : undefined,
+      rc: typeof order.rc === 'string' ? order.rc : undefined,
+      action: typeof order.action === 'string' ? order.action : undefined,
       amountEur: typeof order.totalAmount === 'number' ? Number(order.totalAmount) : undefined,
       currency: 'EUR',
     },
@@ -1064,6 +1070,20 @@ export async function submitOrderRequest(request: OrderInput): Promise<{ referen
   const payload = await parseResponse<{ id: string }>(response);
   await fetchOrders({ includeAll: getSessionUser()?.role === 'ADMIN' }).catch(() => undefined);
   return { reference: payload.id };
+}
+
+export async function boricaOrderAction(reference: string, action: 'status' | 'reversal') {
+  const response = await fetch(`/api/payments/borica/${action === 'reversal' ? 'reversal' : 'status'}`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...getAuthHeaders(),
+    },
+    body: JSON.stringify({ orderId: reference }),
+  });
+  const payload = await parseResponse<{ state?: string; outcome?: string; rc?: string | null; error?: string }>(response);
+  await fetchOrders({ includeAll: getSessionUser()?.role === 'ADMIN' }).catch(() => undefined);
+  return payload;
 }
 
 export async function updateOrderStatus(reference: string, status: OrderRecord['status']) {

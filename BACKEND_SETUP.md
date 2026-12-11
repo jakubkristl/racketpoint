@@ -26,12 +26,15 @@ Browser
 - `ADMIN_EMAIL`
 - `ADMIN_PASSWORD_HASH`
 - `BOOTSTRAP_API_KEY`
+- `BORICA_MODE` (`test` by default, or `production`)
 - `BORICA_TERMINAL_ID`
-- `BORICA_PRIVATE_KEY_PEM`
-- `BORICA_PUBLIC_KEY_PEM`
-- `BORICA_GATE_URL`
-- `BORICA_BACKREF_URL`
-- `BORICA_RESULT_URL`
+- `BORICA_MERCHANT_ID`
+- `BORICA_TEST_PRIVATE_KEY_PEM`
+- `BORICA_TEST_CERTIFICATE_PEM`
+- `BORICA_TEST_BORICA_PUBLIC_KEY_PEM`
+- `BORICA_PRODUCTION_PRIVATE_KEY_PEM`
+- `BORICA_PRODUCTION_CERTIFICATE_PEM`
+- `BORICA_PRODUCTION_BORICA_PUBLIC_KEY_PEM`
 
 ## Implemented API map
 
@@ -64,7 +67,10 @@ Browser
 - `GET /api/payments/gateways`
 - `POST /api/payments/gateways/checkout`
 - `POST /api/payments/borica/init`
-- `GET|POST /api/payments/borica/callback`
+- `POST /api/payments/borica/callback`
+- `GET /api/payments/borica/result`
+- `POST /api/payments/borica/status`
+- `POST /api/payments/borica/reversal` (admin)
 
 ### System
 

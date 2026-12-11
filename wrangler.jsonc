@@ -10,6 +10,15 @@
 		// `/` is a static asset, so the worker never saw it. API routes were swallowed by the SPA fallback, so orders and onsite sales never ran.
 		"run_worker_first": ["/", "/api/*", "/product/*", "/sitemap.xml"]
 	},
+	"vars": {
+		"BORICA_MODE": "test",
+		"BORICA_TERMINAL_ID": "V2800465",
+		"BORICA_MERCHANT_ID": "2300002247",
+		"BORICA_CURRENCY": "EUR",
+		"BORICA_MERCHANT_NAME": "Sport And Beyond EOOD",
+		"BORICA_MERCHANT_URL": "https://racketpoint.bg",
+		"BORICA_COUNTRY": "BG"
+	},
 	"d1_databases": [
 		{
 			"binding": "DB",
